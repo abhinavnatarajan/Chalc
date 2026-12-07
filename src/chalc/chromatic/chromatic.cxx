@@ -317,14 +317,6 @@ auto alpha(const MatrixXd& points, const vector<Colour>& colours) -> Filtration 
 		auto&& points_exact   = points.template cast<Mpzf>();
 		auto&& points_exact_q = points.template cast<Quotient<Mpzf>>();
 
-		// Partition the vertices by colour.
-		// We will need this later to check if stacks are empty.
-		array<vector<Index>, MAX_NUM_COLOURS> verts_by_colour;
-		for (auto&& [i, colour] = tuple{static_cast<Index>(0), colours.cbegin()};
-		     colour != colours.cend();
-		     colour++, i++) {
-			verts_by_colour.at(*colour).push_back(i);
-		}
 		for (auto&& p = delX.dimension(); p >= 1; p--) {
 			for (auto&& [_, simplex]: delX.simplices()[p]) {
 				auto&& verts = simplex->vertex_labels();
@@ -447,15 +439,6 @@ auto alpha_parallel(
 
 		auto&& points_exact   = points.template cast<Mpzf>();
 		auto&& points_exact_q = points.template cast<Quotient<Mpzf>>();
-
-		// Partition the vertices by colour.
-		// We will need this later to check if stacks are empty.
-		array<vector<Index>, MAX_NUM_COLOURS> verts_by_colour{};
-		for (auto&& [i, colour] = tuple{static_cast<Index>(0), colours.cbegin()};
-		     colour != colours.cend();
-		     colour++, i++) {
-			verts_by_colour.at(*colour).push_back(i);
-		}
 
 		for (auto&& p = delX.dimension(); p >= 1; p--) {
 			vector<Filtration::Simplex*> simplices;

@@ -82,8 +82,36 @@ Note:
 		// Requirements from Container
 		.def(
 			"__contains__",
-			static_cast<bool (Filtration::*)(vector<Index>& v) const>(&Filtration::has_simplex),
+			static_cast<bool (Filtration::*)(const vector<Index>& v) const>(
+				&Filtration::has_simplex
+			),
 			R"docstring(Check for membership of a simplex in the complex.
+
+Args:
+	vertices : Vertex labels of the simplex to check for.
+
+)docstring",
+			py::arg("vertices")
+		)
+		.def(
+			"has_simplex",
+			static_cast<bool (Filtration::*)(const Index, const chalc::Label) const>(
+				&Filtration::has_simplex
+			),
+			R"docstring(Check for membership of a simplex by its dimension and label.
+
+Args:
+	dim : Dimension of the simplex.
+	label : Label of the simplex within dimension ``dim``.
+
+)docstring",
+			py::arg("dim"),
+			py::arg("label")
+		)
+		.def(
+			"has_simplex",
+			static_cast<bool (Filtration::*)(const vector<Index>&) const>(&Filtration::has_simplex),
+			R"docstring(Check for membership of a simplex by its vertex labels.
 
 Args:
 	vertices : Vertex labels of the simplex to check for.

@@ -83,11 +83,11 @@ struct Filtration {
 
 	// Check if the filtration has a specific simplex.
 	[[nodiscard]]
-	auto has_simplex(const Index dim, const Label label) const -> bool;
+	auto has_simplex(const Index dim, const Label label) const -> bool;  // exported
 
 	// Check if the filtration has a specific simplex.
 	[[nodiscard]]
-	auto has_simplex(std::vector<Index>& verts) const -> bool;  // exported
+	auto has_simplex(const std::vector<Index>& verts) const -> bool;  // exported
 
 	// Add a new simplex to the filtration by its vertices.
 	// Returns true if the simplex was added, false if it already exists.
@@ -176,7 +176,13 @@ struct Filtration {
 	auto has_simplex_unchecked(const std::vector<Index>& verts) const noexcept -> bool;
 
 	// Add a simplex to the filtration with the specified vertices and filtration value.
-	auto add_simplex_unchecked(const std::vector<Index>& verts, const Value filt_value) -> Simplex*;
+	// Returns {simplex_ptr, inserted}. If update_existing is false and the simplex is already
+	// present, its filtration value is left unchanged.
+	auto add_simplex_unchecked(
+		const std::vector<Index>& verts,
+		const Value               filt_value,
+		bool                      update_existing = true
+	) -> std::pair<Simplex*, bool>;
 
 	// Min-fold filtration values downwards from start_dim.
 	// If start_dim > cur_dim, does nothing.
@@ -300,7 +306,6 @@ struct Filtration::Simplex {
 	// Get the colours of the simplex as a bitmask.
 	[[nodiscard]]
 	auto colours_bitmask() const noexcept -> const Colours& {
-		int i = 5;
 		return colours_;
 	};
 };

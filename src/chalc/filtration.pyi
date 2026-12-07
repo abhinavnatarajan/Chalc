@@ -98,6 +98,29 @@ class Filtration:
 		Args:
 			vertices : List of vertex labels of the simplex.
 		"""
+	@typing.overload
+	def has_simplex(
+		self,
+		dim: typing.SupportsInt | typing.SupportsIndex,
+		label: typing.SupportsInt | typing.SupportsIndex,
+	) -> bool:
+		"""
+		Check for membership of a simplex by its dimension and label.
+
+		Args:
+			dim : Dimension of the simplex.
+			label : Label of the simplex within dimension ``dim``.
+		"""
+	@typing.overload
+	def has_simplex(
+		self, vertices: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]
+	) -> bool:
+		"""
+		Check for membership of a simplex by its vertex labels.
+
+		Args:
+			vertices : Vertex labels of the simplex to check for.
+		"""
 	def is_filtration(self) -> bool:
 		"""
 		Check if the filtration property is satisfied.

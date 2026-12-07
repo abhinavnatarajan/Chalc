@@ -147,8 +147,7 @@ class SubfiltrationInclusion(FiltrationInclusion):
 		facets = column[0]
 		dim = len(facets) - 1 if len(facets) > 0 else 0
 		label = column[1]
-		simplices = self._subfiltration.simplices
-		return dim < len(simplices) and label in simplices[dim]
+		return self._subfiltration.has_simplex(dim, label)
 
 
 def _induced_morphism(

@@ -37,7 +37,7 @@ detail::BinomialCoeffTable::BinomialCoeffTable(Index n, Index k) :
 			"Binomial coefficient table cannot be constructed with n < k or n < 0 or k < 0."
 		);
 	}
-	B[0].resize(1, 0);
+	B[0].resize(1, 1);
 	Index j_max = 0;
 	for (Index i = 1; i <= n; ++i) {
 		j_max = min(i / 2, k);
@@ -54,10 +54,10 @@ detail::BinomialCoeffTable::BinomialCoeffTable(Index n, Index k) :
 			// i - 1 - j >= i/2 - j_max >= 0.
 			B[i][j] = B[i - 1][min(j - 1, i - j)] + B[i - 1][min(j, i - 1 - j)];
 		}
-		// Bounds checking: only check at the largest entry i_C_floor(i/2)
+		// Bounds checking: only check at the largest entry i_C_j_max (when j_max > 0).
 		// We check by using the recurrence relation and the datatype max.
-		if (B[i - 1][min(j_max - 1, i - j_max)] >
-		    numeric_limits<Label>::max() - B[i - 1][min(j_max, i - 1 - j_max)]) {
+		if (j_max > 0 && B[i - 1][min(j_max - 1, i - j_max)] >
+		                     numeric_limits<Label>::max() - B[i - 1][min(j_max, i - 1 - j_max)]) {
 			throw runtime_error("Simplex index is too large.");
 		}
 	}
@@ -90,7 +90,7 @@ Filtration::Simplex::Simplex(
 	// in which case we have other problems to worry about.
 	filt_value_(value),
 	facets_(facets) {
-	assert(facets.size() < std::numeric_limits<index_t>::max);
+	assert(facets.size() < static_cast<size_t>(numeric_limits<Index>::max()));
 	dim_ = (facets.size() == 0 ? 0 : static_cast<Index>(facets.size()) - 1);
 }
 
@@ -200,8 +200,11 @@ auto Filtration::lex_label(const vector<Index>& verts) const -> Label {
 	}
 	Label label = 0;
 	for (Index i = 0, v = 0; i < num_verts; v = verts[i++] + 1) {
-		for (Index j = v; j < verts[i]; j++) {
-			label += binomial_(num_vertices_ - (j + 1), num_verts - (i + 1));
+		if (v < verts[i]) {
+			// Hockey-stick identity: sum_{j=v}^{verts[i]-1} C(n - j - 1, r - 1)
+			// = C(n - v, r) - C(n - verts[i], r), where r = num_verts - i.
+			const Index r = num_verts - i;
+			label += binomial_(num_vertices_ - v, r) - binomial_(num_vertices_ - verts[i], r);
 		}
 	}
 	return label;
@@ -221,14 +224,11 @@ auto Filtration::has_simplex_unchecked(const Index dim, const Label label) const
 }
 
 auto Filtration::has_simplex(const Index dim, const Label label) const -> bool {
-	if (dim > max_dimension_ || dim < 0) {
-		throw invalid_argument("Invalid dimension.");
+	if (dim < 0) {
+		throw invalid_argument("Dimension must be non-negative.");
 	}
-	if (label >= binomial_(num_vertices_, dim)) {
-		// The check above is valid because we have
-		// binomial coefficients for all 0 <= n <=
-		// n_vertices and 0 <= k <= max_dim + 1.
-		throw invalid_argument("Invalid label.");
+	if (dim > max_dimension_ || label >= binomial_(num_vertices_, dim + 1)) {
+		return false;
 	}
 	return has_simplex_unchecked(dim, label);
 }
@@ -243,48 +243,65 @@ auto Filtration::has_simplex_unchecked(const vector<Index>& verts) const noexcep
 	return (has_simplex_unchecked(dim, label));
 }
 
-auto Filtration::has_simplex(vector<Index>& verts) const -> bool {
-	auto verts_validated = validated_vertex_sequence(verts);
-	return (has_simplex_unchecked(verts_validated));
+auto Filtration::has_simplex(const vector<Index>& verts) const -> bool {
+	if (verts.empty()) {
+		return false;
+	}
+	vector<Index> verts_sorted(verts);
+	sort(verts_sorted);
+	if (verts_sorted.front() < 0) {
+		throw invalid_argument("Vertex labels must be non-negative.");
+	}
+	if (adjacent_find(verts_sorted) != verts_sorted.cend()) {
+		throw invalid_argument("Vertex sequence must not contain repetitions.");
+	}
+	if (verts_sorted.size() - 1 > static_cast<size_t>(max_dimension_) ||
+	    verts_sorted.back() >= num_vertices_) {
+		return false;
+	}
+	return has_simplex_unchecked(verts_sorted);
 }
 
-auto Filtration::add_simplex_unchecked(const vector<Index>& verts, const Value filt_value)
-	-> Filtration::Simplex* {  // Narrowing cast here is not a problem since this is
-	// called only from add_simplex, which performs validation.
+auto Filtration::add_simplex_unchecked(
+	const vector<Index>& verts,
+	const Value          filt_value,
+	bool                 update_existing
+) -> std::pair<Filtration::Simplex*, bool> {
+	// Narrowing cast here is not a problem since verts is already validated.
 	auto num_verts = static_cast<Index>(verts.size());
 	assert(num_verts != 0);
-	Simplex* new_simplex    = nullptr;
-	auto     dim            = num_verts - 1;  // safe because we assume we have validated verts
-	auto     label          = lex_label(verts);
-	auto     search_simplex = simplices_map_[dim].find(label);
+	auto dim            = num_verts - 1;
+	auto label          = lex_label(verts);
+	auto search_simplex = simplices_map_[dim].find(label);
 	if (search_simplex != simplices_map_[dim].end()) {
 		// the simplex already exists
-		new_simplex              = search_simplex->second;
-		new_simplex->filt_value_ = min(max(filt_value, 0.0), new_simplex->filt_value_);
-	} else {
-		// simplex does not exist so we need to add it
-		// first we recursively add faces of the simplex
-		vector<Simplex*> facets(dim + 1);
-		vector<Index>    facet_verts;
-		facet_verts.reserve(dim);
-		for (auto i = 0; i <= dim; i++) {
-			facet_verts.insert(facet_verts.cend(), verts.cbegin(), verts.cbegin() + i);
-			facet_verts.insert(
-				facet_verts.cend(),
-				verts.cbegin() + i + 1,
-				verts.cend()
-			);  // copy all except the i-th vertex
-			facets[i] = add_simplex_unchecked(facet_verts, filt_value);
-			facet_verts.clear();
+		Simplex* existing = search_simplex->second;
+		if (update_existing) {
+			existing->filt_value_ = min(max(filt_value, 0.0), existing->filt_value_);
 		}
-		auto max_vertex = verts.back();
-		simplices_.push_back(Simplex::make_simplex(label, max_vertex, filt_value, facets));
-		new_simplex                = simplices_.back().get();
-		simplices_map_[dim][label] = new_simplex;
-		cur_dim_ = max(cur_dim_,
-		               static_cast<Index>(verts.size() - 1));  // need verts to be valid
+		return {existing, false};
 	}
-	return new_simplex;
+	// simplex does not exist so we need to add it
+	// first we recursively add faces of the simplex
+	vector<Simplex*> facets(dim + 1);
+	vector<Index>    facet_verts;
+	facet_verts.reserve(dim);
+	for (auto i = 0; i <= dim; i++) {
+		facet_verts.insert(facet_verts.cend(), verts.cbegin(), verts.cbegin() + i);
+		facet_verts.insert(
+			facet_verts.cend(),
+			verts.cbegin() + i + 1,
+			verts.cend()
+		);  // copy all except the i-th vertex
+		facets[i] = add_simplex_unchecked(facet_verts, filt_value, true).first;
+		facet_verts.clear();
+	}
+	auto max_vertex = verts.back();
+	simplices_.push_back(Simplex::make_simplex(label, max_vertex, filt_value, facets));
+	Simplex* new_simplex       = simplices_.back().get();
+	simplices_map_[dim][label] = new_simplex;
+	cur_dim_                   = max(cur_dim_, dim);
+	return {new_simplex, true};
 }
 
 auto Filtration::add_simplex(
@@ -292,12 +309,7 @@ auto Filtration::add_simplex(
 	Value                filt_value = Filtration::Simplex::DEFAULT_FILT_VALUE
 ) -> bool {
 	auto verts_validated = validated_vertex_sequence(verts);
-	if (has_simplex_unchecked(verts_validated)) {
-		return false;
-	} else {
-		add_simplex_unchecked(verts_validated, filt_value);
-		return true;
-	}
+	return add_simplex_unchecked(verts_validated, filt_value, false).second;
 }
 
 void Filtration::propagate_filt_values_up(const Index start_dim) noexcept {
@@ -403,27 +415,23 @@ auto Filtration::boundary_matrix(Index max_dimension) const
 		);
 	});
 
-	// Create mapping from labels to sorted index.
+	// Create mapping from simplex pointers to sorted index.
 	vector<tuple<vector<Index>, Label, Value, vector<Colour>>> result(length_return);
-	vector<unordered_map<Label, Index>>                        indices(max_dimension + 1);
-	for (auto&& [i, s] = tuple{0L, sort_by_val.begin()}; s != sort_by_val.end(); s++, i++) {
-		auto simplex = *s;
-		auto dim     = simplex->dim_;
-		auto label   = simplex->label_;
-		// Add the label to the indices map for this dimension
-		indices[dim][label] = i;
-		// Add this simplex to the result
-		auto          value        = simplex->filt_value_;
-		auto          colours      = simplex->colours();
-		auto          facet_labels = simplex->facet_labels();
-		vector<Index> facet_idx(facet_labels.size());
-		for (auto&& [idx_it, label_it] = tuple{facet_idx.begin(), facet_labels.cbegin()};
-		     idx_it != facet_idx.cend();
-		     idx_it++, label_it++) {
-			*idx_it = indices[dim - 1][*label_it];
+	unordered_map<const Simplex*, Index>                       indices;
+	indices.reserve(length_return);
+	for (auto&& [i, s] = tuple{static_cast<Index>(0), sort_by_val.begin()}; s != sort_by_val.end();
+	     s++, i++) {
+		const Simplex* simplex = *s;
+		indices[simplex]       = i;
+		const auto&   facets   = simplex->facets();
+		vector<Index> facet_idx;
+		facet_idx.reserve(facets.size());
+		for (const Simplex* facet: facets) {
+			facet_idx.push_back(indices[facet]);
 		}
 		sort(facet_idx.begin(), facet_idx.end());
-		result[i] = tuple{facet_idx, label, value, colours};
+		result[i] =
+			tuple{std::move(facet_idx), simplex->label_, simplex->filt_value_, simplex->colours()};
 	}
 	return result;
 }
