@@ -152,7 +152,7 @@ class FiltrationInclusion(FiltrationMorphism, ABC):
 	Representative cycles for the kernel, domain, and image are sums of simplices in the domain,
 	while cycle representatives for the codomain and cokernel are sums of codomain simplices.
 	The representative cycle for each interval in the relative module is given as a pair of
-	chains ``(a, b)`` where ``a=db``.
+	chains ``(a, b)`` where ``a`` is in the domain, ``b`` is in the codomain, and ``a=db``.
 
 	See Also:
 		:class:`SubChromaticInclusion`, :class:`KChromaticInclusion`.
@@ -198,8 +198,9 @@ class FiltrationInclusion(FiltrationMorphism, ABC):
 		# Consequently we also get the correct kernel, cokernel, and image.
 		# Therefore we only need the boundary matrix of simplices whose
 		# dimension is at most max_homological_degree + 2.
+		max_simplex_dimension: int | None
 		if max_homological_degree is None or max_homological_degree + 2 >= filtration.dimension:
-			max_simplex_dimension = -1  # need all simplices
+			max_simplex_dimension = None  # need all simplices
 		else:
 			max_simplex_dimension = max_homological_degree + 2
 
@@ -423,8 +424,9 @@ class FiltrationGluing(FiltrationMorphism, ABC):
 	by their index in the corresponding boundary matrix. Representative cycles for the kernel
 	and domain are arrays of domain indices, while cycle representatives for the image, codomain
 	and cokernel are codomain simplices. The representative cycle for each interval in the relative
-	module is given as a pair of chains ``(a, b)`` where ``da= 0`` and ``f(a) = db`` (here ``f`` is
-	the gluing map). The indices for ``a`` and ``b`` are domain and codomain indices respectively.
+	module is given as a pair of chains ``(a, b)`` where ``a`` is a domain cycle (``da=0``),
+	``b`` is a chain in the codomain, and ``f(a)=db`` (here ``f`` is the gluing map).
+	The indices for ``a`` and ``b`` are domain and codomain indices respectively.
 
 	The sixpack returned by this class contains a ``metadata`` dictionary with the
 	following keys:
@@ -488,8 +490,9 @@ class FiltrationGluing(FiltrationMorphism, ABC):
 		# Consequently we also get the correct kernel, cokernel, and image.
 		# Therefore we only need the boundary matrix of simplices whose
 		# dimension is at most max_homological_degree + 2.
+		max_simplex_dimension: int | None
 		if max_homological_degree is None or max_homological_degree + 2 >= filtration.dimension:
-			max_simplex_dimension = -1  # need all simplices
+			max_simplex_dimension = None  # need all simplices
 		else:
 			max_simplex_dimension = max_homological_degree + 2
 

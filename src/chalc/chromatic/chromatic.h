@@ -5,6 +5,7 @@
 	#include <CGAL/tags.h>
 	#include <Eigen/Dense>
 	#include <chalc/filtration/filtration.h>
+	#include <optional>
 
 namespace chalc {
 
@@ -19,7 +20,7 @@ auto delaunay_rips(const Eigen::MatrixXd& points, const std::vector<Colour>& col
 auto delaunay_rips_parallel(
 	const Eigen::MatrixXd&     points,
 	const std::vector<Colour>& colours,
-	const int                  max_num_threads
+	const std::optional<int>   max_num_threads = std::nullopt
 ) -> Filtration;
 
 // Compute the chromatic alpha complex
@@ -29,7 +30,7 @@ auto alpha(const Eigen::MatrixXd& points, const std::vector<Colour>& colours) ->
 auto alpha_parallel(
 	const Eigen::MatrixXd&     points,
 	const std::vector<Colour>& colours,
-	const int                  max_num_threads
+	const std::optional<int>   max_num_threads = std::nullopt
 ) -> Filtration;
 
 // Compute the chromatic Delaunay--Čech complex
@@ -39,7 +40,7 @@ auto delaunay_cech(const Eigen::MatrixXd& points, const std::vector<Colour>& col
 auto delaunay_cech_parallel(
 	const Eigen::MatrixXd&     points,
 	const std::vector<Colour>& colours,
-	const int                  max_num_threads
+	const std::optional<int>   max_num_threads = std::nullopt
 ) -> Filtration;
 }  // namespace chalc
 

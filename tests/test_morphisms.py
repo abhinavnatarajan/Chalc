@@ -33,7 +33,7 @@ def test_kchromatic_inclusion_vs_gluing(
 	for dim, s in product(dims, num_colours):
 		points = rng.uniform(size=(dim, num_points))
 		colours = rng.integers(0, s, size=num_points).tolist()
-		filtration = ch.chromatic.delaunay_rips(points, colours, max_num_threads=0)
+		filtration = ch.chromatic.delaunay_rips(points, colours, max_num_threads=None)
 		dgms_inclusion = ch.morphisms.KChromaticInclusion(
 			filtration,
 			1,
@@ -71,7 +71,7 @@ def test_kchromatic_vs_subchromatic_inclusion(
 			filtration = ch.chromatic.delaunay_rips(
 				points,
 				colours,
-				max_num_threads=0,
+				max_num_threads=None,
 			)
 			dgms_kchromatic = ch.morphisms.KChromaticInclusion(
 				filtration,
@@ -110,7 +110,7 @@ def test_kchromatic_vs_subchromatic_gluing(
 			filtration = ch.chromatic.delaunay_rips(
 				points,
 				colours,
-				max_num_threads=0,
+				max_num_threads=None,
 			)
 			dgms_kchromatic = ch.morphisms.KChromaticGluing(
 				filtration,
@@ -153,7 +153,7 @@ def test_subchromatic_inclusion_vs_gluing(
 		filtration = ch.chromatic.delaunay_rips(
 			points,
 			colours,
-			max_num_threads=0,
+			max_num_threads=None,
 		)
 		dgms_inclusion = ch.morphisms.SubChromaticInclusion(
 			filtration,

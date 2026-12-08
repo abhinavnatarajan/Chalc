@@ -76,6 +76,7 @@ if(Eigen3_FOUND)
     message(STATUS "Found Eigen3 headers in: ${EIGEN3_INCLUDE_DIR}")
 endif()
 
+find_package(Boost REQUIRED COMPONENTS unordered)
 find_package(TBB REQUIRED)
 
 find_package(CGAL CONFIG REQUIRED)
@@ -95,6 +96,7 @@ find_package(pybind11 CONFIG REQUIRED)
 
 add_library(_filtration STATIC src/chalc/filtration/filtration.cxx)
 target_include_directories(_filtration PUBLIC src)
+target_link_libraries(_filtration PUBLIC Boost::unordered)
 add_library(_chromatic STATIC src/chalc/chromatic/chromatic.cxx)
 target_link_libraries(
     _chromatic

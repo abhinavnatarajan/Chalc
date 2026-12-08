@@ -17,16 +17,21 @@ def assert_clique_complex(
 	assert len(filtration.simplices) == k + 1
 	for i in range(k + 1):
 		num_simplices = math.comb(n + 1, i + 1)
-		assert sorted(filtration.simplices[i].keys()) == list(range(num_simplices)), (
-			f"Dimension: {i}, Keys: {list(filtration.simplices[i].keys())}, "
+		dim_simplices = filtration.simplices[i]
+		assert sorted(dim_simplices.keys()) == list(range(num_simplices)), (
+			f"Dimension: {i}, Keys: {list(dim_simplices.keys())}, "
 			f"Wanted: {list(range(num_simplices))}"
 		)
-		gen_vertices = combinations(range(n + 1), i + 1)
+		observed_vertices = set()
 		for j in range(num_simplices):
-			assert filtration.simplices[i][j].dimension == i
-			assert sorted(filtration.simplices[i][j].vertices) == list(next(gen_vertices))
-			assert filtration.simplices[i][j].label == j
+			simplex = dim_simplices[j]
+			assert simplex.dimension == i
+			assert simplex.label == j
+			verts = tuple(simplex.vertices)
+			assert list(verts) == sorted(verts)
+			observed_vertices.add(verts)
 			if not is_chromatic:
-				assert filtration.simplices[i][j].colours == [0]
+				assert simplex.colours == [0]
 			if not is_filtered:
-				assert filtration.simplices[i][j].filtration_value == 0.0
+				assert simplex.filtration_value == 0.0
+		assert observed_vertices == set(combinations(range(n + 1), i + 1))

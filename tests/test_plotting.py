@@ -150,7 +150,7 @@ def test_draw_callback_receives_full_boundary_indices(
 		assert simplex.label == label
 		assert simplex.filtration_value == time
 		assert simplex.colours == colours
-		assert simplex is filtration.simplices[simplex.dimension][label]
+		assert simplex == filtration.simplices[simplex.dimension][label]
 		seen.append(index)
 		return index == len(matrix) - 1
 

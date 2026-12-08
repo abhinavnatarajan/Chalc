@@ -119,6 +119,7 @@ class SubfiltrationInclusion(FiltrationInclusion):
 
 	Both filtrations must use the same vertex labels ``0, ..., num_vertices - 1``.
 	Filtration times on the subfiltration must agree with those of the parent filtration.
+	Membership is matched by sorted vertex sequence rather than per-filtration simplex ID.
 	"""
 
 	__slots__ = ("_subfiltration",)
@@ -147,7 +148,8 @@ class SubfiltrationInclusion(FiltrationInclusion):
 		facets = column[0]
 		dim = len(facets) - 1 if len(facets) > 0 else 0
 		label = column[1]
-		return self._subfiltration.has_simplex(dim, label)
+		# Match by vertex sequence since dense simplex IDs are local to each Filtration.
+		return self._filtration.get_simplex(dim, label).vertices in self._subfiltration
 
 
 def _induced_morphism(

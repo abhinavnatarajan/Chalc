@@ -81,6 +81,21 @@ def _geometry(
 	return getattr(ch.chromatic, method)(points, colours, max_num_threads=2 if parallel else 1)
 
 
+def _canonical_boundary_matrix(
+	filtration: ch.filtration.Filtration,
+) -> list[tuple[list[int], tuple[int, ...], float, list[int]]]:
+	"""Replace arbitrary per-filtration simplex IDs with canonical vertex tuples."""
+	return [
+		(
+			facets,
+			tuple(filtration.get_simplex(len(facets) - 1 if facets else 0, label).vertices),
+			filt_value,
+			colours,
+		)
+		for facets, label, filt_value, colours in filtration.boundary_matrix()
+	]
+
+
 @pytest.mark.parametrize("method", _GEOMETRIES)
 @pytest.mark.parametrize("parallel", [False, True])
 @pytest.mark.parametrize("array_colours", [False, True])
@@ -93,7 +108,7 @@ def test_independent_geometry_matches_serial(
 	inputs = [_points(44 + worker) for worker in range(_WORKERS)]
 	originals = [(points.copy(), colours.copy()) for points, colours in inputs]
 	expected = [
-		_geometry(method, points, colours, parallel=False).boundary_matrix()
+		_canonical_boundary_matrix(_geometry(method, points, colours, parallel=False))
 		for points, colours in inputs
 	]
 
@@ -103,7 +118,7 @@ def test_independent_geometry_matches_serial(
 		for _ in range(_REPEATS):
 			filtration = _geometry(method, points, colour_input, parallel=parallel)
 			assert filtration.is_filtration()
-			assert filtration.boundary_matrix() == expected[worker]
+			assert _canonical_boundary_matrix(filtration) == expected[worker]
 
 	_run_concurrently(compute)
 	for (points, colours), (original_points, original_colours) in zip(
@@ -120,11 +135,14 @@ def test_geometry_shares_unchanged_arrays(method: str) -> None:
 	points, colours = _points(44)
 	points.setflags(write=False)
 	colours.setflags(write=False)
-	expected = _geometry(method, points, colours, parallel=False).boundary_matrix()
+	expected = _canonical_boundary_matrix(_geometry(method, points, colours, parallel=False))
 
 	def compute(_worker: int) -> None:
 		for _ in range(_REPEATS):
-			assert _geometry(method, points, colours, parallel=True).boundary_matrix() == expected
+			assert (
+				_canonical_boundary_matrix(_geometry(method, points, colours, parallel=True))
+				== expected
+			)
 
 	_run_concurrently(compute)
 

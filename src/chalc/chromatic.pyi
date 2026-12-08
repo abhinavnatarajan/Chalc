@@ -15,13 +15,13 @@ __all__: list[str] = ["MaxColoursChromatic", "alpha", "delaunay", "delaunay_cech
 def alpha(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
-	max_num_threads: typing.SupportsInt | typing.SupportsIndex = 0,
+	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 ) -> chalc.filtration.Filtration: ...
 @typing.overload
 def alpha(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex],
-	max_num_threads: typing.SupportsInt | typing.SupportsIndex = 0,
+	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 ) -> chalc.filtration.Filtration:
 	"""
 	Compute the chromatic alpha filtration of a coloured point cloud.
@@ -30,7 +30,7 @@ def alpha(
 		points : Numpy matrix whose columns are points in the point cloud.
 		colours : List or numpy array of integers describing the colours of the points.
 		max_num_threads: Hint for maximum number of parallel threads to use.
-			If non-positive, the number of threads to use is automatically determined
+			If ``None``, the number of threads to use is automatically determined
 			by the threading library (Intel OneAPI TBB). Note that this may be less
 			than the number of available CPU cores depending on the number of points
 			and the system load.
@@ -42,10 +42,11 @@ def alpha(
 		ValueError:
 			If any value in ``colours`` is
 			>= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-			or if the length of ``colours`` does not match the number of points.
+			if the length of ``colours`` does not match the number of points,
+			or if ``max_num_threads`` is non-positive.
 		RuntimeError:
-			If the dimension of the point cloud + the number of colours is too large
-			for computations to run without overflowing.
+			If the number of points, simplices per dimension, or stratified dimension
+			exceeds internal integer capacity.
 
 	Notes:
 		:func:`chalc.chromatic.delaunay_cech` has the same 6-pack of persistent homology, and often
@@ -81,8 +82,8 @@ def delaunay(
 			>= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
 			or if the length of ``colours`` does not match the number of points.
 		RuntimeError:
-			If the dimension of the point cloud + the number of colours is too large
-			for computations to run without overflowing.
+			If the number of points, simplices per dimension, or stratified dimension
+			exceeds internal integer capacity.
 
 	Returns:
 		The Delaunay triangulation.
@@ -92,13 +93,13 @@ def delaunay(
 def delaunay_cech(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
-	max_num_threads: typing.SupportsInt | typing.SupportsIndex = 0,
+	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 ) -> chalc.filtration.Filtration: ...
 @typing.overload
 def delaunay_cech(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex],
-	max_num_threads: typing.SupportsInt | typing.SupportsIndex = 0,
+	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 ) -> chalc.filtration.Filtration:
 	"""
 	Compute the chromatic Delaunay--Čech filtration of a coloured point cloud.
@@ -107,7 +108,7 @@ def delaunay_cech(
 		points : Numpy matrix whose columns are points in the point cloud.
 		colours : List or numpy array of integers describing the colours of the points.
 		max_num_threads: Hint for maximum number of parallel threads to use.
-			If non-positive, the number of threads to use is automatically determined
+			If ``None``, the number of threads to use is automatically determined
 			by the threading library (Intel OneAPI TBB). Note that this may be less
 			than the number of available CPU cores depending on the number of points
 			and the system load.
@@ -119,10 +120,11 @@ def delaunay_cech(
 		ValueError :
 			If any value in ``colours`` is
 			>= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-			or if the length of ``colours`` does not match the number of points.
+			if the length of ``colours`` does not match the number of points,
+			or if ``max_num_threads`` is non-positive.
 		RuntimeError:
-			If the dimension of the point cloud + the number of colours is too large
-			for computations to run without overflowing.
+			If the number of points, simplices per dimension, or stratified dimension
+			exceeds internal integer capacity.
 
 	Notes:
 		The chromatic Delaunay--Čech filtration of the point cloud
@@ -138,13 +140,13 @@ def delaunay_cech(
 def delaunay_rips(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
-	max_num_threads: typing.SupportsInt | typing.SupportsIndex = 0,
+	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 ) -> chalc.filtration.Filtration: ...
 @typing.overload
 def delaunay_rips(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex],
-	max_num_threads: typing.SupportsInt | typing.SupportsIndex = 0,
+	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 ) -> chalc.filtration.Filtration:
 	"""
 	Compute the chromatic Delaunay--Rips filtration of a coloured point cloud.
@@ -153,7 +155,7 @@ def delaunay_rips(
 		points : Numpy matrix whose columns are points in the point cloud.
 		colours : List or numpy array of integers describing the colours of the points.
 		max_num_threads: Hint for maximum number of parallel threads to use.
-			If non-positive, the number of threads to use is automatically determined
+			If ``None``, the number of threads to use is automatically determined
 			by the threading library (Intel OneAPI TBB). Note that this may be less
 			than the number of available CPU cores depending on the number of points
 			and the system load.
@@ -165,10 +167,11 @@ def delaunay_rips(
 		ValueError:
 			If any value in ``colours`` is
 			>= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-			or if the length of ``colours`` does not match the number of points.
+			if the length of ``colours`` does not match the number of points,
+			or if ``max_num_threads`` is non-positive.
 		RuntimeError:
-			If the dimension of the point cloud + the number of colours is too large
-			for computations to run without overflowing.
+			If the number of points, simplices per dimension, or stratified dimension
+			exceeds internal integer capacity.
 
 	Notes:
 		The chromatic Delaunay--Rips filtration of the point cloud

@@ -30,16 +30,40 @@ colours = (1, 0, 0, 0)
 random_seed = 44
 
 
+def _canonical_boundary_matrix(
+	filtration: ch.filtration.Filtration,
+) -> list[tuple[list[int], tuple[int, ...], float, list[int]]]:
+	"""Replace arbitrary per-filtration simplex IDs with canonical vertex tuples."""
+	return [
+		(
+			facets,
+			tuple(filtration.get_simplex(len(facets) - 1 if facets else 0, label).vertices),
+			filt_value,
+			colours,
+		)
+		for facets, label, filt_value, colours in filtration.boundary_matrix()
+	]
+
+
 def test_delaunay_triangulation_deterministic() -> None:
 	"""Test chromatic delaunay on a simple example."""
 	filtration = ch.chromatic.delaunay(points, list(colours))
 	assert_clique_complex(filtration, n=3, k=3, is_filtered=False, is_chromatic=True)
-	assert filtration.simplices[0][0].colours == [1]
-	assert all(filtration.simplices[0][i].colours == [0] for i in range(1, 4))
-	assert all(sorted(filtration.simplices[1][i].colours) == [0, 1] for i in range(3))
-	assert all(sorted(filtration.simplices[1][i].colours) == [0] for i in range(3, 6))
-	assert all(sorted(filtration.simplices[2][i].colours) == [0, 1] for i in range(3))
-	assert sorted(filtration.simplices[3][0].colours) == [0, 1]
+	assert filtration.get_simplex([0]).colours == [1]
+	assert all(filtration.get_simplex([i]).colours == [0] for i in range(1, 4))
+	assert all(sorted(filtration.get_simplex([0, i]).colours) == [0, 1] for i in range(1, 4))
+	assert all(
+		sorted(filtration.get_simplex([i, j]).colours) == [0]
+		for i in range(1, 4)
+		for j in range(i + 1, 4)
+	)
+	assert all(
+		sorted(filtration.get_simplex([0, i, j]).colours) == [0, 1]
+		for i in range(1, 4)
+		for j in range(i + 1, 4)
+	)
+	assert sorted(filtration.get_simplex([1, 2, 3]).colours) == [0]
+	assert sorted(filtration.get_simplex([0, 1, 2, 3]).colours) == [0, 1]
 
 
 def test_delaunay_triangulation_degenerate() -> None:
@@ -62,50 +86,63 @@ def test_chromatic_alpha_deterministic() -> None:
 	"""Test chromatic alpha on a simple example."""
 	filtration = ch.chromatic.alpha(points, list(colours))
 	assert filtration.is_filtration()
-	assert all(filtration.simplices[0][i].filtration_value == 0 for i in range(4))
-	assert all(math.isclose(filtration.simplices[1][i].filtration_value, 0.5) for i in range(3))
+	assert all(filtration.get_simplex([i]).filtration_value == 0 for i in range(4))
 	assert all(
-		math.isclose(filtration.simplices[1][i].filtration_value, np.sqrt(3) / 2)
-		for i in range(3, 6)
+		math.isclose(filtration.get_simplex([0, i]).filtration_value, 0.5) for i in range(1, 4)
 	)
 	assert all(
-		math.isclose(filtration.simplices[2][i].filtration_value, np.sqrt(3) / 2) for i in range(3)
+		math.isclose(filtration.get_simplex([i, j]).filtration_value, np.sqrt(3) / 2)
+		for i in range(1, 4)
+		for j in range(i + 1, 4)
 	)
-	assert math.isclose(filtration.simplices[2][3].filtration_value, 1)
-	assert math.isclose(filtration.simplices[3][0].filtration_value, 1)
+	assert all(
+		math.isclose(filtration.get_simplex([0, i, j]).filtration_value, np.sqrt(3) / 2)
+		for i in range(1, 4)
+		for j in range(i + 1, 4)
+	)
+	assert math.isclose(filtration.get_simplex([1, 2, 3]).filtration_value, 1)
+	assert math.isclose(filtration.get_simplex([0, 1, 2, 3]).filtration_value, 1)
 
 
 def test_chromatic_delcech_deterministic() -> None:
 	"""Test chromatic Delaunay--Čech on a simple example."""
 	filtration = ch.chromatic.delaunay_cech(points, list(colours))
 	assert filtration.is_filtration()
-	assert all(filtration.simplices[0][i].filtration_value == 0 for i in range(4))
-	assert all(math.isclose(filtration.simplices[1][i].filtration_value, 0.5) for i in range(3))
+	assert all(filtration.get_simplex([i]).filtration_value == 0 for i in range(4))
 	assert all(
-		math.isclose(filtration.simplices[1][i].filtration_value, np.sqrt(3) / 2)
-		for i in range(3, 6)
+		math.isclose(filtration.get_simplex([0, i]).filtration_value, 0.5) for i in range(1, 4)
 	)
 	assert all(
-		math.isclose(filtration.simplices[2][i].filtration_value, np.sqrt(3) / 2) for i in range(3)
+		math.isclose(filtration.get_simplex([i, j]).filtration_value, np.sqrt(3) / 2)
+		for i in range(1, 4)
+		for j in range(i + 1, 4)
 	)
-	assert math.isclose(filtration.simplices[2][3].filtration_value, 1)
-	assert math.isclose(filtration.simplices[3][0].filtration_value, 1)
+	assert all(
+		math.isclose(filtration.get_simplex([0, i, j]).filtration_value, np.sqrt(3) / 2)
+		for i in range(1, 4)
+		for j in range(i + 1, 4)
+	)
+	assert math.isclose(filtration.get_simplex([1, 2, 3]).filtration_value, 1)
+	assert math.isclose(filtration.get_simplex([0, 1, 2, 3]).filtration_value, 1)
 
 
 def test_chromatic_delaunay_rips_deterministic() -> None:
 	"""Test chromatic delaunay_rips on a simple example."""
 	filtration = ch.chromatic.delaunay_rips(points, list(colours))
 	assert filtration.is_filtration()
-	assert all(filtration.simplices[0][i].filtration_value == 0 for i in range(4))
-	assert all(math.isclose(filtration.simplices[1][i].filtration_value, 0.5) for i in range(3))
+	assert all(filtration.get_simplex([i]).filtration_value == 0 for i in range(4))
 	assert all(
-		math.isclose(filtration.simplices[1][i].filtration_value, np.sqrt(3) / 2)
-		for i in range(3, 6)
+		math.isclose(filtration.get_simplex([0, i]).filtration_value, 0.5) for i in range(1, 4)
 	)
 	assert all(
-		math.isclose(filtration.simplices[2][i].filtration_value, np.sqrt(3) / 2) for i in range(4)
+		math.isclose(filtration.get_simplex([i, j]).filtration_value, np.sqrt(3) / 2)
+		for i in range(1, 4)
+		for j in range(i + 1, 4)
 	)
-	assert math.isclose(filtration.simplices[3][0].filtration_value, np.sqrt(3) / 2)
+	assert all(
+		math.isclose(s.filtration_value, np.sqrt(3) / 2) for s in filtration.simplices[2].values()
+	)
+	assert math.isclose(filtration.get_simplex([0, 1, 2, 3]).filtration_value, np.sqrt(3) / 2)
 
 
 def test_chromatic_delcech_random() -> None:
@@ -133,10 +170,12 @@ def test_chromatic_delcech_random() -> None:
 			filtration_mt = ch.chromatic.delaunay_cech(
 				points,
 				colours,
-				max_num_threads=0,
+				max_num_threads=None,
 			)
 			assert filtration_mt.is_filtration()
-			assert filtration.boundary_matrix() == filtration_mt.boundary_matrix()
+			assert _canonical_boundary_matrix(filtration) == _canonical_boundary_matrix(
+				filtration_mt
+			)
 
 
 def test_chromatic_alpha_random() -> None:
@@ -158,7 +197,7 @@ def test_chromatic_alpha_random() -> None:
 			filtration_mt = ch.chromatic.alpha(
 				points,
 				colours,
-				max_num_threads=0,
+				max_num_threads=None,
 			)
 			assert filtration_mt.is_filtration()
 			filtration = ch.chromatic.alpha(
@@ -167,7 +206,9 @@ def test_chromatic_alpha_random() -> None:
 				max_num_threads=1,
 			)
 			assert filtration.is_filtration()
-			assert filtration.boundary_matrix() == filtration_mt.boundary_matrix()
+			assert _canonical_boundary_matrix(filtration) == _canonical_boundary_matrix(
+				filtration_mt
+			)
 
 
 def test_delrips_random() -> None:
@@ -194,10 +235,12 @@ def test_delrips_random() -> None:
 			filtration_mt = ch.chromatic.delaunay_rips(
 				points,
 				colours,
-				max_num_threads=0,
+				max_num_threads=None,
 			)
 			assert filtration_mt.is_filtration()
-			assert filtration.boundary_matrix() == filtration_mt.boundary_matrix()
+			assert _canonical_boundary_matrix(filtration) == _canonical_boundary_matrix(
+				filtration_mt
+			)
 
 
 def test_delrips_vs_delcech_random() -> None:
@@ -218,19 +261,26 @@ def test_delrips_vs_delcech_random() -> None:
 				points,
 				colours,
 			)
-			simplex_labels = list(filtration_delrips.simplices[1].keys())
+			edge_verts = [edge.vertices for edge in filtration_delrips.simplices[1].values()]
 			filtration_values_delrips = [
-				filtration_delrips.simplices[1][simplex_label].filtration_value
-				for simplex_label in simplex_labels
+				filtration_delrips.get_simplex(verts).filtration_value for verts in edge_verts
 			]
 			filtration_values_delcech = [
-				filtration_delcech.simplices[1][simplex_label].filtration_value
-				for simplex_label in simplex_labels
+				filtration_delcech.get_simplex(verts).filtration_value for verts in edge_verts
 			]
+			assert len(filtration_delrips.simplices[1]) == len(filtration_delcech.simplices[1])
 			assert all(
 				x == y
 				for x, y in zip(filtration_values_delrips, filtration_values_delcech, strict=True)
 			)
+
+
+@pytest.mark.parametrize("method", ["alpha", "delaunay_cech", "delaunay_rips"])
+@pytest.mark.parametrize("bad_threads", [0, -1])
+def test_non_positive_max_num_threads_raises(method: str, bad_threads: int) -> None:
+	"""max_num_threads must be None or a positive integer."""
+	with pytest.raises(ValueError, match="positive"):
+		getattr(ch.chromatic, method)(points, list(colours), max_num_threads=bad_threads)
 
 
 @pytest.mark.gudhi

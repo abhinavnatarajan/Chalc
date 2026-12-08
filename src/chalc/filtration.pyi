@@ -11,15 +11,30 @@ __all__: list[str] = ["Filtration", "Simplex", "complete_complex", "standard_sim
 class Filtration:
 	"""
 	Class representing a filtered simplicial complex.
+
+	Simplices are grouped by dimension and assigned dense per-dimension IDs
+	``0, ..., len(simplices[d]) - 1``. For vertices (``d == 0``), the ID of vertex
+	``v`` is always ``v``. For higher dimensions (``d >= 1``), IDs are arbitrary
+	insertion-order indices local to this filtration instance and carry no semantic
+	meaning or cross-filtration stability guarantees.
+
+	``Filtration`` implements ``collections.abc.Sized``, ``collections.abc.Iterable``,
+	and ``collections.abc.Container`` (membership tests accept vertex sequences).
 	"""
 	def __contains__(
 		self, vertices: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]
 	) -> bool:
 		"""
-		Check for membership of a simplex in the complex.
+		Check for membership of a simplex in the complex by its vertex labels.
+
+		Empty sequences, sequences longer than ``max_dimension + 1``, and vertex labels
+		``>= num_vertices`` return ``False``.
 
 		Args:
-			vertices : Vertex labels of the simplex to check for.
+			vertices : Vertex labels of the simplex to check for (in any order).
+
+		Raises:
+			ValueError: If any vertex label is negative or if ``vertices`` contains duplicates.
 		"""
 	def __init__(
 		self,
@@ -29,18 +44,24 @@ class Filtration:
 		"""
 		Construct a discrete filtered simplicial complex with default filtration time of 0.
 
+		All vertices ``0, ..., n - 1`` are initialised with filtration value ``0.0`` and colour ``0``.
+
 		Args:
 			n : Number of vertices. Cannot be changed after initialisation.
 			k : Maximum dimension of a simplex that the complex can have.
-				This parameter is required for memory efficiency,
-				and cannot be changed after initialisation.
+				Cannot be changed after initialisation.
+
+		Raises:
+			ValueError: If ``n <= 0``, ``k < 0``, or ``k >= n``.
+			RuntimeError: If ``n`` exceeds internal ``uint32_t`` capacity.
 		"""
 	def __iter__(self) -> collections.abc.Iterator[Simplex]:
 		"""
-		Iterate over the simplices in the complex, ordered by dimension.
+		Iterate over handles to all simplices in the complex, ordered by dimension.
 
-		There are no guarantees on the relative order of simplices with the same dimension.
-		Adding or removing simplices during iteration results in undefined behaviour.
+		Within each dimension, iteration follows the arbitrary internal insertion order
+		and carries no guarantees. Adding simplices during iteration results in undefined
+		behaviour.
 		"""
 	def __len__(self) -> int:
 		"""
@@ -56,47 +77,84 @@ class Filtration:
 		Add a simplex to a filtered simplicial complex.
 
 		Args:
-			vertices : List of vertex labels corresponding to existing vertices in the complex.
+			vertices : Sequence of vertex labels corresponding to existing vertices in the complex.
 			filt_value : Filtration value to associate to the new simplex.
 
+		Returns:
+			``True`` if the simplex was added, or ``False`` if it was already present
+			(in which case its filtration value is left unchanged).
+
+		Raises:
+			ValueError: If ``vertices`` is empty, has length greater than ``max_dimension + 1``,
+				contains negative or out-of-range vertex labels, or contains duplicates.
+			RuntimeError: If adding the simplex would exceed internal ``uint32_t`` capacity.
+
 		Note:
-			Faces of the added simplex that are already present
-			in the simplicial complex will have their filtration values reduced if necessary.
+			Proper faces of a newly added simplex that are already present in the
+			simplicial complex have their filtration values lowered to ``max(filt_value, 0.0)``
+			if necessary.
 		"""
 	def boundary_matrix(
-		self, max_dimension: typing.SupportsInt | typing.SupportsIndex = -1
+		self, max_dimension: typing.SupportsInt | typing.SupportsIndex | None = None
 	) -> list[tuple[list[int], int, float, list[int]]]:
 		"""
 		Compute the boundary matrix of the filtration.
 
 		Args:
 			max_dimension: The maximum dimension of simplices to be considered.
+				Pass ``None`` to include all dimensions.
+
+		Raises:
+			ValueError: If ``max_dimension`` is negative.
 
 		Returns:
-			A list `x` of simplices in the simplicial complex ordered by
-			filtration time, dimension, and label (in that order).
+			A list `x` of simplices in the simplicial complex ordered deterministically by
+			filtration time, dimension, and ascending lexicographic order of their sorted
+			vertex sequences (independent of simplex insertion order).
 			Each simplex :math:`\\sigma` has dimension at most ``max_dimension`` and is
 			represented by a tuple containing the following items.
 
 			1.  A list containing the indices in `x` of the facets of :math:`\\sigma`, sorted in ascending order.
-			2.  The lexicographic key of :math:`\\sigma` in the simplicial complex.
+			2.  The arbitrary dense per-dimension ID of :math:`\\sigma` in ``simplices[dim]``.
+				This ID carries no semantic meaning and has no stability guarantees across
+				filtrations or insertion orders.
 			3.  The filtration time of :math:`\\sigma`.
 			4.  The set of colours of the vertices of :math:`\\sigma`.
 		"""
-	def get_label_from_vertex_labels(
-		self, vertices: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]
-	) -> int:
+	@typing.overload
+	def get_simplex(
+		self,
+		dim: typing.SupportsInt | typing.SupportsIndex,
+		label: typing.SupportsInt | typing.SupportsIndex,
+	) -> Simplex:
 		"""
-		Get the dictionary key of a simplex.
+		Get a handle to a simplex by its dimension and dense ID.
 
-		The key of a simplex is its lexicographic index with respect to
-		its vertex labels sorted in ascending order, counting all
-		possible sorted subsequences of :math:`(0, ..., N-1)` of length :math:`k`,
-		where :math:`N` is the number of vertices in the complex.
-		The simplex need not be present in the simplicial complex.
+		Note:
+			For dimensions ``>= 1``, simplex IDs are arbitrary dense indices local to this
+			filtration instance and carry no semantic meaning or stability guarantees.
 
 		Args:
-			vertices : List of vertex labels of the simplex.
+			dim : Dimension of the simplex.
+			label : Dense per-dimension ID of the simplex.
+
+		Raises:
+			IndexError: If ``dim`` or ``label`` does not refer to an existing simplex.
+		"""
+	@typing.overload
+	def get_simplex(
+		self, vertices: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]
+	) -> Simplex:
+		"""
+		Get a handle to a simplex by its vertex labels.
+
+		Args:
+			vertices : Vertex labels of the simplex (in any order).
+
+		Raises:
+			ValueError: If ``vertices`` is empty, longer than ``max_dimension + 1``,
+				contains negative or out-of-range vertices, or contains duplicates.
+			IndexError: If no simplex with those vertices exists in the filtration.
 		"""
 	@typing.overload
 	def has_simplex(
@@ -105,11 +163,20 @@ class Filtration:
 		label: typing.SupportsInt | typing.SupportsIndex,
 	) -> bool:
 		"""
-		Check for membership of a simplex by its dimension and label.
+		Check for membership of a simplex by its dimension and dense ID.
+
+		Dimensions ``> max_dimension`` and IDs not present in dimension ``dim`` return ``False``.
+
+		Note:
+			For dimensions ``>= 1``, simplex IDs are arbitrary dense indices local to this
+			filtration instance and carry no semantic meaning or stability guarantees.
 
 		Args:
 			dim : Dimension of the simplex.
-			label : Label of the simplex within dimension ``dim``.
+			label : Dense per-dimension ID of the simplex.
+
+		Raises:
+			ValueError: If ``dim < 0``.
 		"""
 	@typing.overload
 	def has_simplex(
@@ -118,8 +185,14 @@ class Filtration:
 		"""
 		Check for membership of a simplex by its vertex labels.
 
+		Empty sequences, sequences longer than ``max_dimension + 1``, and vertex labels
+		``>= num_vertices`` return ``False``.
+
 		Args:
-			vertices : Vertex labels of the simplex to check for.
+			vertices : Vertex labels of the simplex to check for (in any order).
+
+		Raises:
+			ValueError: If any vertex label is negative or if ``vertices`` contains duplicates.
 		"""
 	def is_filtration(self) -> bool:
 		"""
@@ -153,10 +226,16 @@ class Filtration:
 		"""
 	def skeleton(self, k: typing.SupportsInt | typing.SupportsIndex) -> Filtration:
 		"""
-		Get a copy of the k-skeleton of the filtration.
+		Get a copy of the :math:`k`-skeleton of the filtration.
+
+		Retains all simplices of dimension at most ``k`` along with their filtration
+		values and colours.
 
 		Args:
-			k: Dimension of the skeleton to return.
+			k : Maximum dimension of the skeleton to return.
+
+		Raises:
+			ValueError: If ``k < 0`` or ``k >= num_vertices``.
 		"""
 	@property
 	def dimension(self) -> int:
@@ -183,23 +262,36 @@ class Filtration:
 		A list such that ``simplices[k]`` is a dictionary of handles
 		to the :math:`k`-simplices in the complex.
 
-		The key of a :math:`k`-simplex in ``simplices[k]`` is the lexicographic index
-		of that simplex with respect to its vertex labels sorted in ascending order,
-		counting all possible sorted subsequences of :math:`(0, ..., N-1)` of length :math:`k`.
+		For ``k == 0``, the key of vertex ``v`` is ``v``. For ``k >= 1``, keys are
+		arbitrary dense indices ``0, ..., len(simplices[k]) - 1`` local to this
+		filtration instance; they carry no semantic meaning and have no stability
+		guarantees across filtrations or insertion orders. To compare simplices
+		across filtrations, match by ``simplex.vertices``.
+
+		Note:
+			Accessing this property materialises a fresh Python ``list[dict]`` of all
+			simplices. In tight loops, prefer :meth:`get_simplex`, :meth:`has_simplex`,
+			or ``vertices in filtration``.
 		"""
 
 class Simplex:
 	"""
-	Class representing a simplex in a filtered simplicial complex.
+	Lightweight handle referencing a simplex in a filtered simplicial complex.
+
+	Handles remain valid if new simplices are added to the parent filtration or if
+	other Python references to the parent filtration are dropped. Equality (``==``)
+	and hashing compare handle identity within the same parent filtration instance.
 	"""
+	def __eq__(self, arg0: typing.Any) -> typing.Any: ...
+	def __hash__(self) -> int: ...
 	def __repr__(self) -> str: ...
 	def set_colour(self, colour: typing.SupportsInt | typing.SupportsIndex) -> None:
 		"""
 		Change the colour of a vertex.
 
 		Raises:
-			ValueError: If the simplex is not a vertex or if
-				`colour >=` :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>`.
+			ValueError: If the simplex is not a vertex, if ``colour < 0``, or if
+				``colour >=`` :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>`.
 
 		Tip:
 			It is recommended to call the member function
@@ -235,11 +327,11 @@ class Simplex:
 	@property
 	def label(self) -> int:
 		"""
-		Label of the simplex in its parent filtered complex.
+		Dense per-dimension ID of the simplex in its parent filtered complex.
 
-		A :math:`k`-simplex :math:`\\sigma` is labelled by the lexicographic index of :math:`\\sigma`
-		with respect to its vertex labels sorted in ascending order,
-		counting all possible sorted subsequences of :math:`(0, ..., N-1)` of length :math:`k`.
+		For vertices (dimension 0), this equals the vertex index ``0, ..., N-1``.
+		For higher dimensions, this is an arbitrary dense index local to the parent
+		filtration instance with no semantic meaning or stability guarantees.
 		"""
 	@property
 	def vertices(self) -> list[int]:
@@ -256,8 +348,10 @@ def complete_complex(
 	Filtration values are initialised to zero and all vertices coloured with the colour 0.
 
 	Raises:
+		ValueError:
+			If ``n <= 0`` or ``k >= n`` or ``k < 0``.
 		RuntimeError:
-			If ``n<= 0`` or ``k >= n`` or ``k < 0``.
+			If the number of simplices exceeds internal ``uint32_t`` capacity.
 	"""
 
 def standard_simplex(n: typing.SupportsInt | typing.SupportsIndex) -> Filtration:

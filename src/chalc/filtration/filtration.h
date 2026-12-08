@@ -2,92 +2,142 @@
 #ifndef FILTRATION_H
 	#define FILTRATION_H
 
-	#include <bitset>
+	#include <boost/container_hash/hash.hpp>
+	#include <boost/unordered/unordered_flat_map.hpp>
+	#include <cassert>
 	#include <cstdint>
 	#include <iterator>
+	#include <limits>
 	#include <memory>
-	#include <type_traits>
-	#include <unordered_map>
+	#include <optional>
+	#include <span>
+	#include <tuple>
+	#include <utility>
 	#include <vector>
 
 namespace chalc {
 // The type for filtration values.
 using Value = double;
-// The type for simplex labels.
-using Label = uint64_t;
+// Dense arbitrary per-dimension simplex index (0 .. dim_size(d) - 1).
+// The indices carry no semantic meaning and are assigned in storage order.
+using Index = uint32_t;
+static_assert(
+	sizeof(size_t) >= 2 * sizeof(Index),
+	"size_t must be at least twice as wide as Index so packed (parent_idx, max_vertex) "
+	"trie keys and per-dimension offset arithmetic cannot overflow."
+);
+// Sentinel value for an absent simplex index.
+constexpr Index INVALID_IDX = std::numeric_limits<Index>::max();
+// Sentinel value for empty cofacet list or end of cofacet list.
+constexpr size_t INVALID_NODE = std::numeric_limits<size_t>::max();
 // The maximum number of colours that can be represented.
-// 16 colours means that we can represent a colour label
-// in a uint16_t.
+// 16 colours fit in a uint16_t bitmask.
 constexpr uint8_t MAX_NUM_COLOURS = 16;
 // The type for colour bitmasks.
-using Colours = std::bitset<MAX_NUM_COLOURS>;
+using Colours = uint16_t;
 // The type for colour labels.
 using Colour = uint16_t;
-// Type for dimension, number of vertices, number of simplices,
-// and most other counts that should not become too big.
-using Index = int64_t;
 
-namespace detail {
-class BinomialCoeffTable {
-	std::vector<std::vector<Label>> B;
-
-  public:
-	// Constructs a binomial coefficient table that will hold all values of
-	// i_C_j for i = 0, ..., n and j = 0, ..., min(k, floor(i/2)) for i <= n.
-	BinomialCoeffTable(Index n, Index k);
-
-	auto operator()(Index n, Index k) const -> Label {
-		return B[n][std::min(k, n - k)];
-	}
-};
-}  // namespace detail
-
+// Filtered simplicial complex stored as per-dimension append-only arenas
+// backed by a 64-bit packed hash-trie:
+//   - For each dimension d in [0, max_dimension], simplices live contiguously
+//     in SingleDimStorage::simplices and are addressed by dense Index IDs (0 .. count - 1).
+//   - Facets of a d-simplex (d >= 1) live in the flat (d + 1)-strided vector
+//     SingleDimStorage::facet_idxs at slice [idx * (d + 1), (idx + 1) * (d + 1)).
+//   - Cofacets of a d-simplex are stored in an intrusive singly-linked list
+//     inside SingleDimStorage::cofacet_pool headed by SimplexData::first_cofacet.
+//   - Vertex-sequence lookup walks SingleDimStorage::trie_map keyed by the packed pair
+//     (parent_idx, max_vertex), where parent_idx is the ID of the (d - 1)-face
+//     omitting the largest vertex.
+//   - Internal state is held in a shared_ptr<State> so lightweight Filtration::Simplex
+//     value handles remain valid across arena reallocations and after the parent
+//     Filtration is moved or destroyed.
 struct Filtration {
 	struct Simplex;
-	using SimplexHandle = std::unique_ptr<Simplex>;
 	class SimplicesIterator;
 
   private:
-	/* PRIVATE MEMBERS OF Filtration */
+	struct SimplexData {
+		Value   filt_value{0.0};
+		Index   parent_idx{INVALID_IDX};      // ID of (d-1)-face (v_0, ..., v_{d-1}) in dim d-1
+		Index   max_vertex{0};                // Largest vertex index v_d
+		size_t  first_cofacet{INVALID_NODE};  // Head index into storage_by_dim[d].cofacet_pool
+		Colours colours{0};                   // Bitmask representing the colours of its vertices
+	};
 
-	detail::BinomialCoeffTable binomial_;   // binomial coefficients
-	std::vector<SimplexHandle> simplices_;  // container for the simplices
-	std::vector<std::unordered_map<Label, Simplex*>>
-		  simplices_map_;  // std::vector whose kth element is a table of k-simplex handles,
-		                   // labelled by their lexicographic index
-	Index cur_dim_;        // current maximum dimension of a maximal simplex
-	Index num_vertices_;   // number of vertices, labelled from 0 to n-1
-	Index max_dimension_;  // maximum dimension of any simplex in the filtration
+	struct CofacetNode {
+		Index  storage_idx;  // Simplex ID in dimension d + 1
+		size_t next;  // Next node index in storage_by_dim[d].cofacet_pool (INVALID_NODE at end)
+	};
+
+	struct SingleDimStorage {
+		std::vector<SimplexData> simplices;  // Append-only arena
+		std::vector<Index>
+			facet_idxs;    // Flat (d+1)-strided facet IDs of simplices in this dimension
+		std::vector<CofacetNode>
+			cofacet_pool;  // Intrusive cofacet list pool of simplices in this dimension
+		boost::unordered_flat_map<size_t, Index> trie_map;  // (parent_idx, max_vertex) -> id
+	};
+
+	struct State {
+		std::vector<SingleDimStorage> storage_by_dim;
+		size_t                        total_simplices{0};
+		Index                         cur_dim{0};
+		Index                         num_vertices{0};
+		Index                         max_dimension{0};
+	};
+
+	std::shared_ptr<State> state_;
+
+	// Flat view of the (dim + 1) facet IDs of simplex (dim, id) for dim >= 1.
+	[[nodiscard]]
+	static auto facets_of(const State& state, const size_t dim, const Index id) noexcept
+		-> std::span<const Index> {
+		const size_t stride = dim + 1;
+		const size_t offset = static_cast<size_t>(id) * stride;
+		return std::span<const Index>{state.storage_by_dim[dim].facet_idxs}.subspan(offset, stride);
+	}
+
+	[[nodiscard]]
+	static constexpr auto pack_trie_key(const Index parent_id, const Index max_vertex) noexcept
+		-> size_t {
+		constexpr int shift = std::numeric_limits<Index>::digits;
+		return (static_cast<size_t>(parent_id) << shift) | static_cast<size_t>(max_vertex);
+	}
+
+	// Private constructor used by skeleton().
+	explicit Filtration(std::shared_ptr<State> state) noexcept :
+		state_(std::move(state)) {}
 
   public:
 	// Constructor - create a vertex set.
 	Filtration(const Index num_vertices, const Index max_dimension);
-	// vector<unique_ptr> has a copy constructor that will fail to compile
-	// but is nevertheless defined. Hence the copy constructor of Filtration
-	// is not deleted (i.e., std::is_copy_constructible<Filtration>::value == true),
-	// but this is bad because Pybind11 will try to make a copy constructor for our class.
 
-	Filtration(const Filtration& other)                   = delete;
-	auto operator=(const Filtration& other) -> Filtration = delete;
-	Filtration(Filtration&& other)                        = default;
-	auto operator=(Filtration&& other) -> Filtration&     = default;
-	~Filtration()                                         = default;
+	Filtration(const Filtration& other)                        = delete;
+	auto operator=(const Filtration& other) -> Filtration      = delete;
+	Filtration(Filtration&& other) noexcept                    = default;
+	auto operator=(Filtration&& other) noexcept -> Filtration& = default;
+	~Filtration()                                              = default;
 
-	// Factory method - get k-skeleton
+	// Factory method - get k-skeleton.
 	[[nodiscard]]
 	auto skeleton(const Index k) const -> Filtration;  // exported
 
-	// Get label of a simplex from the labels of its vertices.
+	// Check if the filtration has a specific simplex by dimension and arbitrary per-dim ID.
 	[[nodiscard]]
-	auto get_label_from_vertex_labels(const std::vector<Index>& verts) const -> Label;  // exported
+	auto has_simplex(const Index dim, const Index label) const -> bool;  // exported
 
-	// Check if the filtration has a specific simplex.
-	[[nodiscard]]
-	auto has_simplex(const Index dim, const Label label) const -> bool;  // exported
-
-	// Check if the filtration has a specific simplex.
+	// Check if the filtration has a specific simplex by its vertex labels.
 	[[nodiscard]]
 	auto has_simplex(const std::vector<Index>& verts) const -> bool;  // exported
+
+	// Get a handle to a simplex by dimension and per-dimension ID.
+	[[nodiscard]]
+	auto get_simplex(const Index dim, const Index label) const -> Simplex;  // exported
+
+	// Get a handle to a simplex by its vertex labels.
+	[[nodiscard]]
+	auto get_simplex(const std::vector<Index>& verts) const -> Simplex;  // exported
 
 	// Add a new simplex to the filtration by its vertices.
 	// Returns true if the simplex was added, false if it already exists.
@@ -96,51 +146,103 @@ struct Filtration {
 	// Propagate filtration values from start_dim.
 	void propagate_filt_values(const Index start_dim, const bool upwards);  // exported
 
-	// Returns a handle to the simplices.
-	[[nodiscard]]
-	auto simplices() const noexcept  // exported
-		-> const std::vector<std::unordered_map<Label, Simplex*>>& {
-		return simplices_map_;
-	}
-
 	// Returns an iterator over the simplices in the filtration.
 	[[nodiscard]]
-	auto simplices_begin() -> SimplicesIterator;
+	auto simplices_begin() const -> SimplicesIterator;
 
 	// Returns a past-the-end iterator over the simplices in the filtration.
 	[[nodiscard]]
-	auto simplices_end() -> SimplicesIterator;
+	auto simplices_end() const -> SimplicesIterator;
 
 	// Returns the number of simplices in the filtration.
 	[[nodiscard]]
 	auto size() const noexcept -> size_t {  // exported
-		return simplices_.size();
+		return state_->total_simplices;
+	}
+
+	// Returns the number of simplices in a given dimension (0 if dim > max_dimension).
+	[[nodiscard]]
+	auto dim_size(const Index dim) const noexcept -> Index {
+		if (dim > state_->max_dimension) {
+			return 0;
+		}
+		// Safe: add_simplex_unchecked enforces simplices.size() < INVALID_IDX.
+		return static_cast<Index>(
+			state_->storage_by_dim[static_cast<size_t>(dim)].simplices.size()
+		);
 	}
 
 	// Returns the current dimension.
 	[[nodiscard]]
 	auto dimension() const noexcept -> Index {  // exported
-		return cur_dim_;
+		return state_->cur_dim;
 	}
 
 	// Returns the maximum dimension of simplex that can be stored in this filtration.
 	[[nodiscard]]
 	auto max_dimension() const noexcept -> Index {  // exported
-		return max_dimension_;
+		return state_->max_dimension;
 	}
 
 	// Returns the number of vertices of the filtration.
 	[[nodiscard]]
 	auto num_vertices() const noexcept -> Index {  // exported
-		return num_vertices_;
+		return state_->num_vertices;
+	}
+
+	// Fast C++ accessors for geometric builders (chromatic.cxx), avoiding handle overhead.
+	[[nodiscard]]
+	auto value_at(const Index dim, const Index id) noexcept -> Value& {
+		return state_->storage_by_dim[static_cast<size_t>(dim)]
+		    .simplices[static_cast<size_t>(id)]
+		    .filt_value;
+	}
+
+	[[nodiscard]]
+	auto value_at(const Index dim, const Index id) const noexcept -> Value {
+		return state_->storage_by_dim[static_cast<size_t>(dim)]
+		    .simplices[static_cast<size_t>(id)]
+		    .filt_value;
+	}
+
+	void set_vertex_colour(const Index vertex_id, const Colour c) noexcept {
+		state_->storage_by_dim[0].simplices[static_cast<size_t>(vertex_id)].colours =
+			static_cast<Colours>(1U << c);
+	}
+
+	// Writes the (dim + 1) sorted vertex labels of (dim, id) into `out`.
+	void vertex_idxs_into(const Index dim, Index id, std::span<Index> out) const noexcept;
+
+	// Returns the (dim + 1) sorted vertex labels of (dim, id).
+	[[nodiscard]]
+	auto vertex_idxs_at(const Index dim, const Index id) const -> std::vector<Index>;
+
+	[[nodiscard]]
+	auto has_cofacets(const Index dim, const Index id) const noexcept -> bool {
+		return state_->storage_by_dim[static_cast<size_t>(dim)]
+		           .simplices[static_cast<size_t>(id)]
+		           .first_cofacet != INVALID_NODE;
+	}
+
+	// Invoke `fn(cofacet_id)` for each cofacet of `(dim, id)` in dimension `dim + 1`.
+	template <typename Fn>
+	void for_each_cofacet(const Index dim, const Index id, const Fn& fn) const {
+		const auto& storage = state_->storage_by_dim[static_cast<size_t>(dim)];
+		size_t      node    = storage.simplices[static_cast<size_t>(id)].first_cofacet;
+		while (node != INVALID_NODE) {
+			const auto& entry = storage.cofacet_pool[node];
+			fn(entry.storage_idx);
+			node = entry.next;
+		}
 	}
 
 	// Returns the boundary matrix of the filtration.
+	// Output order is strictly deterministic: sorted by filtration value, dimension,
+	// and ascending lexicographic order of vertex sequences.
 	[[nodiscard]]
-	auto boundary_matrix(Index max_dimension = -1) const -> std::vector<
-		std::tuple<std::vector<Index>, Label, Value, std::vector<Colour>>>;  // exported
+	auto boundary_matrix(std::optional<Index> max_dimension = std::nullopt) const -> std::vector<
+		std::tuple<std::vector<size_t>, Index, Value, std::vector<Colour>>>;  // exported
 
-	// Returns the k-skeleton of this filtration.
 	// Returns the k-skeleton of the complete simplicial complex on n vertices.
 	[[nodiscard]]
 	static auto complete_complex(const Index n, const Index k) -> Filtration;  // exported
@@ -154,79 +256,60 @@ struct Filtration {
 
   private:
 	// Checks that verts is a non-empty subset of {0, ..., n_vertices-1} and
-	// verts.size() <= max_dim + 1.
-	// Returns a sorted copy of verts.
+	// verts.size() <= max_dim + 1. Returns a sorted copy of verts.
 	[[nodiscard]]
 	auto validated_vertex_sequence(const std::vector<Index>& verts) const -> std::vector<Index>;
 
-	// Get label of a simplex (possibly not in the filtration) from the labels of
-	// its vertices.
-	// Assumes that verts is valid.
+	// Look up a validated sorted vertex sequence in the hash-trie.
+	// Returns INVALID_IDX if not present.
 	[[nodiscard]]
-	auto lex_label(const std::vector<Index>& verts) const -> Label;
+	auto find_simplex_unchecked(std::span<const Index> verts) const noexcept -> Index;
 
-	// Check if the filtration has a specific simplex.
-	// Assumes that dim is valid.
-	[[nodiscard]]
-	auto has_simplex_unchecked(const Index dim, const Label label) const -> bool;
-
-	// Check if the filtration has a specific simplex.
-	// Assumes that verts is valid.
-	[[nodiscard]]
-	auto has_simplex_unchecked(const std::vector<Index>& verts) const noexcept -> bool;
-
-	// Add a simplex to the filtration with the specified vertices and filtration value.
-	// Returns {simplex_ptr, inserted}. If update_existing is false and the simplex is already
+	// Add a simplex to the filtration with the specified validated sorted vertices.
+	// Returns {id, inserted}. If update_existing is false and the simplex is already
 	// present, its filtration value is left unchanged.
 	auto add_simplex_unchecked(
-		const std::vector<Index>& verts,
-		const Value               filt_value,
-		bool                      update_existing = true
-	) -> std::pair<Simplex*, bool>;
+		std::span<const Index> verts,
+		const Value            filt_value,
+		bool                   update_existing = true
+	) -> std::pair<Index, bool>;
 
-	// Min-fold filtration values downwards from start_dim.
-	// If start_dim > cur_dim, does nothing.
+	// Max-fold filtration values upwards from start_dim (for dims > start_dim).
+	// If start_dim >= cur_dim, does nothing.
 	void propagate_filt_values_up(const Index start_dim) noexcept;
 
-	// Max-fold filtration values upwards from start_dim.
-	// If start_dim == 0, does nothing.
-	void propagate_filt_values_down(const Index start_dim);
+	// Min-fold filtration values downwards from start_dim (for dims in [1, start_dim - 1]).
+	// If start_dim <= 1 or cur_dim <= 1, does nothing.
+	void propagate_filt_values_down(const Index start_dim) noexcept;
+
+	[[nodiscard]]
+	static auto colours_to_vector(Colours mask) -> std::vector<Colour>;
 };
 
+// Lightweight value handle referencing a single simplex inside a Filtration::State.
+// Handles store (state_, dim_, idx_) rather than raw pointers, so they stay valid
+// when new simplices are added and keep the underlying State alive independently.
 struct Filtration::Simplex {
-	friend class Filtration;  // allow Filtration to access private members
-	/* PUBLIC MEMBERS OF Simplex */
-
+	friend struct Filtration;
 	static constexpr Value DEFAULT_FILT_VALUE = 0.0;
 
-	// Delete the default constructor
 	Simplex() = delete;
 
 	// Return the sorted vertex labels of the simplex.
-	// Assumes that the simplex has valid faces.
 	[[nodiscard]]
 	auto vertex_labels() const -> std::vector<Index>;  // exported
 
-	// Return the indices of the facets of the simplex, [i]th element of the
-	// result is the [i]th facet.
+	// Return the per-dimension IDs of the facets of the simplex.
 	[[nodiscard]]
-	auto facet_labels() const -> std::vector<Label>;
+	auto facet_idxs() const -> std::vector<Index>;
 
-	// Return a const reference to the facets.
+	// Return handles to the facets of the simplex.
 	[[nodiscard]]
-	auto facets() const noexcept -> const std::vector<Simplex*>& {  // exported
-		return facets_;
-	}
-
-	// Return a const reference to the cofacets.
-	[[nodiscard]]
-	auto cofacets() const noexcept -> const std::vector<Simplex*>& {
-		return cofacets_;
-	}
+	auto facets() const -> std::vector<Simplex>;  // exported
 
 	// Set a monochromatic colour for the simplex.
 	void set_colour(Colour c) {  // exported
-		colours_.reset().set(c);
+		data().colours = static_cast<Colours>(1U << c);
 	}
 
 	// Colours of the simplex as a vector of colour labels.
@@ -239,97 +322,84 @@ struct Filtration::Simplex {
 		return dim_;
 	}
 
-	// Get label of the simplex.
+	// Get arbitrary dense per-dimension ID of the simplex.
 	[[nodiscard]]
-	auto label() const noexcept -> Label {  // exported
-		return label_;
+	auto label() const noexcept -> Index {  // exported
+		return idx_;
 	}
 
-	// Reference to the filtration value of the simplex.
+	// Filtration value of the simplex.
 	[[nodiscard]]
-	auto value() noexcept -> Value& {
-		return filt_value_;
+	auto value() const noexcept -> Value {
+		return data().filt_value;
 	}
 
 	// Set the filtration value of the simplex.
-	auto set_value(Value v) noexcept -> void {  // exported
-		filt_value_ = v;
+	void set_value(Value v) noexcept {  // exported
+		data().filt_value = v;
 	}
 
 	// Remove all colours from the simplex.
 	void make_colourless() noexcept {
-		colours_.reset();
+		data().colours = 0;
 	}
 
-	Simplex(const Simplex& other)                   = delete;
-	auto operator=(const Simplex& other) -> Simplex = delete;
-	Simplex(Simplex&& other)                        = default;
-	auto operator=(Simplex&& other) -> Simplex&     = default;
-	~Simplex()                                      = default;
-
-	/* PRIVATE MEMBERS OF Simplex */
-  private:
-	Label                 label_;       // label for the simplex
-	Index                 max_vertex_;  // largest vertex label
-	Index                 dim_;         // number of vertices minus 1
-	Value                 filt_value_;  // filtration value
-	std::vector<Simplex*> facets_;      // pointers to the [i]th facets of the simplex
-	std::vector<Simplex*> cofacets_;    // pointers to the cofacets of the simplex
-	Colours               colours_;     // bitmask representing the colours of its vertices
-
-	// Constructor for internal use only.
-	Simplex(Label label, Index max_vertex, Value value, const std::vector<Simplex*>& facets);
-
-	// Factory method for internal use.
-	static auto make_simplex(
-		Label                        label,
-		Index                        max_vertex,
-		Value                        value  = DEFAULT_FILT_VALUE,
-		const std::vector<Simplex*>& facets = std::vector<Simplex*>{}
-	) -> SimplexHandle;
-
-	// Writes the sorted vertex labels of the simplex into a buffer
-	// Assumes that the simplex has valid faces
-	template <typename OutputIterator> void vertex_labels_(OutputIterator&& buf) const;
-
-	// Set the colours of the simplex from a bitmask.
-	void set_colours_bitmask(Colours c) noexcept {
-		colours_.reset();
-		add_colours_bitmask(c);
+	// Value equality compares handle identity within the same parent Filtration state.
+	auto operator==(const Simplex& other) const noexcept -> bool {
+		return state_ == other.state_ && dim_ == other.dim_ && idx_ == other.idx_;
 	}
 
-	// Add multiple colours to the simplex from a bitmask.
-	void add_colours_bitmask(Colours c) noexcept {
-		colours_ |= c;
-	}
-
-	// Get the colours of the simplex as a bitmask.
+	// Hash consistent with operator==, combining (state_.get(), dim_, idx_).
 	[[nodiscard]]
-	auto colours_bitmask() const noexcept -> const Colours& {
-		return colours_;
-	};
+	auto handle_hash() const noexcept -> size_t {
+		size_t seed = 0;
+		boost::hash_combine(seed, state_.get());
+		boost::hash_combine(seed, dim_);
+		boost::hash_combine(seed, idx_);
+		return seed;
+	}
+
+	Simplex(const Simplex& other)                        = default;
+	auto operator=(const Simplex& other) -> Simplex&     = default;
+	Simplex(Simplex&& other) noexcept                    = default;
+	auto operator=(Simplex&& other) noexcept -> Simplex& = default;
+	~Simplex()                                           = default;
+
+  private:
+	std::shared_ptr<State> state_;
+	Index                  dim_;
+	Index                  idx_;
+
+	Simplex(std::shared_ptr<State> state, const Index dim, const Index id) noexcept :
+		state_(std::move(state)),
+		dim_(dim),
+		idx_(id) {}
+
+	[[nodiscard]]
+	auto data() noexcept -> SimplexData& {
+		return state_->storage_by_dim[static_cast<size_t>(dim_)].simplices[idx_];
+	}
+
+	[[nodiscard]]
+	auto data() const noexcept -> const SimplexData& {
+		return state_->storage_by_dim[static_cast<size_t>(dim_)].simplices[idx_];
+	}
 };
 
-// A robust, flattening iterator for the vector of maps of simplices.
-// It iterates over the Simplex smart pointers.
+// Flattening iterator over all simplices in the filtration, ordered by dimension.
 class Filtration::SimplicesIterator {
   private:
-	using Vec =
-		std::remove_reference_t<std::invoke_result_t<decltype(&Filtration::simplices), Filtration>>;
-	using Map        = Vec::value_type;
-	using VecConstIt = Vec::const_iterator;
-	using MapConstIt = Map::const_iterator;
+	std::shared_ptr<State> state_;
+	Index                  dim_{0};
+	Index                  id_{0};
 
-	VecConstIt vec_it, vec_end;
-	MapConstIt map_it;
-
-	// Advances the iterator to the next valid element, skipping empty maps.
-	void advance_to_valid() {
-		while (vec_it != vec_end && map_it == vec_it->end()) {
-			++vec_it;
-			if (vec_it != vec_end) {
-				map_it = vec_it->begin();
-			}
+	void advance_to_valid() noexcept {
+		while (dim_ <= state_->cur_dim &&
+		       id_ >= static_cast<Index>(
+						  state_->storage_by_dim[static_cast<size_t>(dim_)].simplices.size()
+					  )) {
+			++dim_;
+			id_ = 0;
 		}
 	}
 
@@ -337,42 +407,35 @@ class Filtration::SimplicesIterator {
 	using iterator_category = std::input_iterator_tag;
 	using value_type        = Filtration::Simplex;
 	using difference_type   = std::ptrdiff_t;
-	using pointer           = const value_type*;
-	using reference         = const value_type&;
+	using pointer           = void;
+	using reference         = Filtration::Simplex;
 
-	// Constructor for begin and other valid iterators.
-	explicit SimplicesIterator(const VecConstIt& vec_begin, const VecConstIt& vec_end) :
-		vec_it(vec_begin),
-		vec_end(vec_end) {
-		if (vec_it != vec_end) {
-			map_it = vec_it->begin();
-		}
+	explicit SimplicesIterator(
+		std::shared_ptr<State> state,
+		const Index            dim,
+		const Index            id
+	) noexcept :
+		state_(std::move(state)),
+		dim_(dim),
+		id_(id) {
 		advance_to_valid();
 	}
 
-	auto operator++() -> SimplicesIterator& {
-		++map_it;
+	auto operator++() noexcept -> SimplicesIterator& {
+		++id_;
 		advance_to_valid();
 		return *this;
 	}
 
 	auto operator*() const -> reference {
-		return *map_it->second;
+		return {state_, dim_, id_};
 	}
 
-	auto operator->() const -> pointer {
-		return map_it->second;
+	auto operator==(const SimplicesIterator& other) const noexcept -> bool {
+		return state_ == other.state_ && dim_ == other.dim_ && id_ == other.id_;
 	}
 
-	auto operator==(const SimplicesIterator& other) const -> bool {
-		// If one is past-the-end then they are equal only if both are.
-		if (vec_it == vec_end) {
-			return (other.vec_it == other.vec_end && vec_it == other.vec_it);
-		}
-		return (vec_it == other.vec_it && vec_end == other.vec_end && map_it == other.map_it);
-	}
-
-	auto operator!=(const SimplicesIterator& other) const -> bool {
+	auto operator!=(const SimplicesIterator& other) const noexcept -> bool {
 		return !(*this == other);
 	}
 };

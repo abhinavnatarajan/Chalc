@@ -16,6 +16,10 @@
 			"version>=": "1.88.0"
 		},
 		{
+			"name": "boost-unordered",
+			"version>=": "1.88.0"
+		},
+		{
 			"name": "gmp",
 			"platform": "windows",
 			"version>=": "6.3.0#3"

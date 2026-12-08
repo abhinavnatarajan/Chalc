@@ -18,6 +18,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 using chalc::Colour;
@@ -36,7 +37,6 @@ using cmb::utility::equidistant_subspace;
 using cmb::utility::TypeConverter;
 
 using Eigen::indexing::all;
-using Eigen::indexing::lastN;
 using Eigen::MatrixX;
 using Eigen::MatrixXd;
 using Eigen::VectorX;
@@ -50,12 +50,10 @@ using constraints = task_arena::constraints;
 
 using std::array;
 using std::domain_error;
-using std::iota;
 using std::min;
 using std::numeric_limits;
 using std::ranges::any_of;
-using std::ranges::sort;
-using std::ranges::unique;
+using std::ranges::iota;
 using std::runtime_error;
 using std::tie;
 using std::to_string;
@@ -82,75 +80,56 @@ using SpatialSortingTraits = CGAL::Spatial_sort_traits_adapter_d<Kernel, PointVe
 
 // Convert a matrix of coordinate column vectors to a vector of CGAL points.
 auto matrix_columns_to_points_vec(const MatrixXd& x_arr) -> vector<Point> {
-	vector<Point> points(x_arr.cols());
-	auto          cols_begin = x_arr.colwise().cbegin();
-	auto          cols_end   = x_arr.colwise().cend();
-	for (auto&& [i, column] = tuple<Index, decltype(cols_begin)>{0, cols_begin}; column != cols_end;
-	     column++, i++) {
-		points[i] = Point(column->cbegin(), column->cend());
+	vector<Point> points;
+	points.reserve(static_cast<size_t>(x_arr.cols()));
+	for (const auto& column: x_arr.colwise()) {
+		points.emplace_back(column.cbegin(), column.cend());
 	}
 	return points;
 }
 
-template <typename T> auto reorder(const vector<T>& v, const vector<Index>& idx) -> vector<T> {
-	vector<T> result(v.size());
-	for (auto i = 0; i < v.size(); i++) {
-		result[i] = v[idx[i]];
-	}
-	return result;
-}
-
-template <typename T> void remove_duplicates_inplace(vector<T>& vec) {
-	sort(vec.begin(), vec.end());
-	const auto [last, end] = unique(vec);
-	vec.erase(last, end);
-}
-
-template <typename T> auto compare(const void* a, const void* b) -> int {
-	const auto& arg1 = *(static_cast<const T*>(a));
-	const auto& arg2 = *(static_cast<const T*>(b));
-	return arg1 < arg2 ? -1 : arg1 > arg2 ? +1 : 0;
-}
-
 // Make a vector contiguous and start at zero.
 // Returns new vector and number of distinct elements.
-auto canonicalise(const vector<Colour>& vec) -> tuple<vector<Colour>, Index> {
-	vector<Colour>                new_vec(vec.size());
+auto canonicalise(const vector<Colour>& vec) -> tuple<vector<Colour>, size_t> {
+	vector<Colour> new_vec;
+	new_vec.reserve(vec.size());
 	unordered_map<Colour, Colour> m;
-	for (auto&& [c, i] = tuple{vec.cbegin(), static_cast<Colour>(0)}; c != vec.cend(); c++) {
-		if (!m.contains(*c)) {
-			m[*c] = i++;
+	Colour                        next_colour = 0;
+	for (const Colour c: vec) {
+		const auto [it, inserted] = m.try_emplace(c, next_colour);
+		if (inserted) {
+			++next_colour;
 		}
+		new_vec.push_back(it->second);
 	}
-	for (size_t i = 0; i < vec.size(); i++) {
-		new_vec[i] = m[vec[i]];
-	}
-	return tuple{new_vec, m.size()};
+	return {std::move(new_vec), m.size()};
 }
 
 // Stratify a coloured point set.
 // Points are provided as columns of a matrix or matrix expression.
 // Colours are provided as a vector.
 auto chromatic_lift(const MatrixXd& points, const vector<Colour>& colours) -> MatrixXd {
-	// Make sure colours are contiguous and start at zero
+	// Make sure colours are contiguous and start at zero.
 	auto&& [new_colours, num_colours] = canonicalise(colours);
 	// Check that the number of colours is valid.
-	if (any_of(new_colours, [](const Index& colour) {
-			return (colour >= MAX_NUM_COLOURS);
+	if (any_of(new_colours, [](const Colour colour) -> bool {
+			return colour >= MAX_NUM_COLOURS;
 		})) {
 		throw domain_error(
 			"Too many colours; at most " + to_string(MAX_NUM_COLOURS - 1) +
 			" colours are supported."
 		);
 	}
-	auto     dim = points.rows();
-	MatrixXd result(dim + num_colours - 1, points.cols());
+	const Eigen::Index dim        = points.rows();
+	const Eigen::Index extra_rows = static_cast<Eigen::Index>(num_colours) - 1;
+	MatrixXd           result(dim + extra_rows, points.cols());
 	result.topRows(dim) = points;
 	if (num_colours != 1) {
-		result.bottomRows(num_colours - 1).setZero();
-		for (auto i = 0; i < result.cols(); i++) {
-			if (new_colours[i] != 0) {
-				result((dim + new_colours[i]) - 1, i) = 1.0;
+		result.bottomRows(extra_rows).setZero();
+		for (Eigen::Index i = 0; i < result.cols(); ++i) {
+			const Colour c = new_colours[static_cast<size_t>(i)];
+			if (c != 0) {
+				result(dim + static_cast<Eigen::Index>(c) - 1, i) = 1.0;
 			}
 		}
 	}
@@ -164,10 +143,10 @@ namespace chalc {
 // Create a Delaunay triangulation from a collection of coordinate vectors.
 template <typename Concurrency_tag>
 auto delaunay(const MatrixXd& X, const vector<Colour>& colours) -> Filtration {
-	if (X.cols() > numeric_limits<Index>::max()) {
+	if (X.cols() < 0 || std::cmp_greater_equal(X.cols(), INVALID_IDX)) {
 		throw runtime_error("Number of points is too large.");
 	}
-	if (colours.size() != X.cols()) {
+	if (colours.size() != static_cast<size_t>(X.cols())) {
 		throw domain_error("len(colours) must equal number of points.");
 	}
 	if (X.cols() == 0) {
@@ -182,8 +161,8 @@ auto delaunay(const MatrixXd& X, const vector<Colour>& colours) -> Filtration {
 	auto points = matrix_columns_to_points_vec(Y);
 	// Spatial sorting for the points.
 	// This makes the insertion O(nlogn) instead of O(n^{ceil(d/2) + 1}).
-	vector<Index> indices(Y.cols());
-	iota(indices.begin(), indices.end(), 0);  // NOLINT
+	vector<Index> indices(static_cast<size_t>(Y.cols()));
+	iota(indices, Index{0});
 	spatial_sort<Concurrency_tag>(
 		indices.begin(),
 		indices.end(),
@@ -191,28 +170,31 @@ auto delaunay(const MatrixXd& X, const vector<Colour>& colours) -> Filtration {
 	);
 	// Insert the points into the Delaunay triangulation one by one
 	// and add their indexing data.
-	auto                                    max_dim = static_cast<int>(Y.rows());
+	const auto                              max_dim = static_cast<int>(Y.rows());
 	auto                                    delY    = DelaunayTriangulation(max_dim);
 	DelaunayTriangulation::Full_cell_handle hint;
 	DelaunayTriangulation::Vertex_handle    v;
-	for (auto&& idx: indices) {
-		v         = delY.insert(points[idx], hint);
+	for (const Index idx: indices) {
+		v         = delY.insert(points[static_cast<size_t>(idx)], hint);
 		v->data() = idx;
 		hint      = v->full_cell();
 	}
 
 	// Initialise the filtration with the actual dimension of the triangulation.
 	// This way we have the correct dimension even if there are degenerate cases.
-	auto dim = delY.current_dimension();
-	// dim = -2 -> empty triangulation, not possible in our case
-	// dim = -1 -> only one point, corner case
-	// dim = 0 -> only two points but no 1-simplex, impossible in our case
-	// dim > 0 -> at least one edge
-	if (dim < 0) {
-		dim = 0;
+	int cur_dim = delY.current_dimension();
+	// cur_dim = -2 -> empty triangulation, not possible in our case
+	// cur_dim = -1 -> only one point, corner case
+	// cur_dim = 0  -> only two points but no 1-simplex, impossible in our case
+	// cur_dim > 0  -> at least one edge
+	if (cur_dim < 0) {
+		cur_dim = 0;
 	}
-	Filtration    result(Y.cols(), dim);
-	vector<Index> max_cell_vertex_labels(dim + 1);
+	// Safe: Y.cols() == X.cols() < INVALID_IDX and cur_dim < Y.cols().
+	const auto    num_verts = static_cast<Index>(Y.cols());
+	const auto    dim       = static_cast<Index>(cur_dim);
+	Filtration    result(num_verts, dim);
+	vector<Index> max_cell_vertex_labels(static_cast<size_t>(dim) + 1);
 	for (auto cell_it = delY.finite_full_cells_begin(); cell_it != delY.finite_full_cells_end();
 	     cell_it++) {
 		// Iterate over the vertices of the cell and get their labels.
@@ -229,8 +211,10 @@ auto delaunay(const MatrixXd& X, const vector<Colour>& colours) -> Filtration {
 	}
 
 	// Modify the colours of the vertices.
-	for (auto& [idx, vert]: result.simplices()[0]) {
-		vert->set_colour(colours[idx]);
+	Index vertex_id = 0;
+	for (const Colour c: colours) {
+		// Safe: colours.size() == num_verts < INVALID_IDX.
+		result.set_vertex_colour(vertex_id++, c);
 	}
 	result.propagate_colours();
 	return result;
@@ -241,13 +225,16 @@ auto delaunay_rips(const MatrixXd& points, const vector<Colour>& colours) -> Fil
 	Filtration delX = delaunay(points, colours);
 
 	if (delX.dimension() >= 1) {
-		auto       to_double      = TypeConverter<cmb::SolutionExactType, double>{};
-		const auto one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
-		auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
-		for (auto& [idx, edge]: delX.simplices()[1]) {
-			auto&& verts  = edge->vertex_labels();
-			edge->value() = sqrt(to_double(
-				(points_exact_q.col(verts[0]) - points_exact_q.col(verts[1])).squaredNorm() *
+		auto            to_double      = TypeConverter<cmb::SolutionExactType, double>{};
+		const auto      one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
+		auto            points_exact_q = points.template cast<Quotient<Mpzf>>();
+		array<Index, 2> verts{};
+		for (const Index edge_id: std::views::iota(Index{0}, delX.dim_size(1))) {
+			delX.vertex_idxs_into(1, edge_id, verts);
+			delX.value_at(1, edge_id) = sqrt(to_double(
+				(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
+				 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
+					.squaredNorm() *
 				one_by_four
 			));
 		}
@@ -258,10 +245,13 @@ auto delaunay_rips(const MatrixXd& points, const vector<Colour>& colours) -> Fil
 
 // Create the chromatic Delaunay--Rips filtration with parallelisation.
 auto delaunay_rips_parallel(
-	const MatrixXd&       points,
-	const vector<Colour>& colours,
-	const int             max_num_threads
+	const MatrixXd&          points,
+	const vector<Colour>&    colours,
+	const std::optional<int> max_num_threads
 ) -> Filtration {
+	if (max_num_threads.has_value() && *max_num_threads <= 0) {
+		throw domain_error("max_num_threads must be positive.");
+	}
 	Filtration delX = delaunay<CGAL::Parallel_tag>(points, colours);
 
 	if (delX.dimension() >= 1) {
@@ -270,31 +260,28 @@ auto delaunay_rips_parallel(
 
 		task_arena arena(
 			constraints{
-				automatic,                                                       // numa_id
-				max_num_threads == 0 ? task_arena::automatic : max_num_threads,  // max_concurrency
-				automatic,                                                       // core_type
-				1  // max_threads_per_core
+				.numa_id              = automatic,
+				.max_concurrency      = max_num_threads.value_or(task_arena::automatic),
+				.core_type            = automatic,
+				.max_threads_per_core = 1
 			}
 		);
 
 		enumerable_thread_specific<TypeConverter<cmb::SolutionExactType, double>>
 			thread_local_to_double;
 
-		vector<Filtration::Simplex*> edges;
-		edges.reserve(delX.simplices()[1].size());
-		for (auto&& [_, edge_ptr]: delX.simplices()[1]) {
-			edges.push_back(edge_ptr);
-		}
-		arena.execute([&] {
+		const Index num_edges = delX.dim_size(1);
+		arena.execute([&] -> void {
 			parallel_for(
-				blocked_range<size_t>(0, edges.size(), 10000),
-				[&](const blocked_range<size_t>& r) {
-					for (size_t idx = r.begin(); idx < r.end(); idx++) {
-						auto&& to_double = thread_local_to_double.local();
-						auto&& edge      = edges[idx];
-						auto&& verts     = edge->vertex_labels();
-						edge->value()    = sqrt(to_double(
-							(points_exact_q.col(verts[0]) - points_exact_q.col(verts[1]))
+				blocked_range<Index>(0, num_edges, 10000),
+				[&](const blocked_range<Index>& r) -> void {
+					auto&&          to_double = thread_local_to_double.local();
+					array<Index, 2> verts{};
+					for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
+						delX.vertex_idxs_into(1, edge_id, verts);
+						delX.value_at(1, edge_id) = sqrt(to_double(
+							(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
+							 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
 								.squaredNorm() *
 							one_by_four
 						));
@@ -317,97 +304,84 @@ auto alpha(const MatrixXd& points, const vector<Colour>& colours) -> Filtration 
 		auto&& points_exact   = points.template cast<Mpzf>();
 		auto&& points_exact_q = points.template cast<Quotient<Mpzf>>();
 
-		for (auto&& p = delX.dimension(); p >= 1; p--) {
-			for (auto&& [_, simplex]: delX.simplices()[p]) {
-				auto&& verts = simplex->vertex_labels();
+		for (Index p = delX.dimension(); p >= 1; --p) {
+			vector<Index> verts(static_cast<size_t>(p) + 1);
+			vector<Index> cofacet_verts(static_cast<size_t>(p) + 2);
+			for (const Index simplex_id: std::views::iota(Index{0}, delX.dim_size(p))) {
+				delX.vertex_idxs_into(p, simplex_id, verts);
 
 				// Partition the vertices of this simplex by colour.
-				array<vector<Index>, MAX_NUM_COLOURS> verts_by_colour_in_simplex;
-				for (auto&& v: verts) {
-					verts_by_colour_in_simplex.at(colours[v]).push_back(v);
+				array<vector<Eigen::Index>, MAX_NUM_COLOURS> verts_by_colour_in_simplex;
+				for (const Index v: verts) {
+					verts_by_colour_in_simplex.at(colours[static_cast<size_t>(v)])
+						.push_back(static_cast<Eigen::Index>(v));
 				}
 
 				// Partition the vertices of all cofaces of the simplex by colour.
 				// verts_by_colour_all_cofaces[j] will have duplicates but this
 				// does not affect correctness.
-				array<vector<Index>, MAX_NUM_COLOURS> verts_by_colour_all_cofaces;
-				for (auto&& cofacet: simplex->cofacets()) {
-					for (auto&& v: cofacet->vertex_labels()) {
-						verts_by_colour_all_cofaces.at(colours[v]).push_back(v);
+				array<vector<Eigen::Index>, MAX_NUM_COLOURS> verts_by_colour_all_cofaces;
+				delX.for_each_cofacet(p, simplex_id, [&](const Index cofacet_id) -> void {
+					delX.vertex_idxs_into(p + 1, cofacet_id, cofacet_verts);
+					for (const Index v: cofacet_verts) {
+						verts_by_colour_all_cofaces.at(colours[static_cast<size_t>(v)])
+							.push_back(static_cast<Eigen::Index>(v));
+					}
+				});
+
+				// Pre-size E and b once for all colour equidistant-subspace constraints.
+				Eigen::Index total_rows = 0;
+				for (const auto& verts_j: verts_by_colour_in_simplex) {
+					if (verts_j.size() > 1) {
+						total_rows += static_cast<Eigen::Index>(verts_j.size() - 1);
 					}
 				}
-
-				// For each colour j in the simplex, find the affine subspace
-				// of points equidistant to the vertices of colour j in the simplex.
-				// Suppose this subspace is E_j and is defined by a matrix equation:
-				// E_j * x = b_j.
-				// We append E_j and b_j to the bottom of a matrix E and a vector b.
-				// Then the solution set E of the matrix equation
-				// E * x = b
-				// is the intersection over all j of the affine subspaces E_j.
-				MatrixX<Mpzf> E(0, points.rows());
-				VectorX<Mpzf> b;
-				for (auto&& verts_j: verts_by_colour_in_simplex) {
-					if (verts_j.empty()) {
+				MatrixX<Mpzf> E(total_rows, points.rows());
+				VectorX<Mpzf> b(total_rows);
+				Eigen::Index  row_offset = 0;
+				for (const auto& verts_j: verts_by_colour_in_simplex) {
+					if (verts_j.size() <= 1) {
 						continue;
 					}
-					// Each of these has size at least 1, so the -1 in the following is
-					// safe. The narrowing cast is safe because verts_j.size() is always
-					// at most the number of points, which is less than
-					// Eigen::Index::max().
-					auto num_new_rows = static_cast<Eigen::Index>(verts_j.size() - 1);
-					E.conservativeResize(E.rows() + num_new_rows, Eigen::NoChange);
-					b.conservativeResize(b.rows() + num_new_rows);
-					MatrixX<Mpzf>::BlockXpr           E_new_rows = E.bottomRows(num_new_rows);
-					Eigen::VectorBlock<VectorX<Mpzf>> b_new_rows = b(lastN(num_new_rows));
-					tie(E_new_rows, b_new_rows) = equidistant_subspace(points_exact(all, verts_j));
+					const auto num_new_rows      = static_cast<Eigen::Index>(verts_j.size() - 1);
+					auto       E_new_rows        = E.middleRows(row_offset, num_new_rows);
+					auto       b_new_rows        = b.segment(row_offset, num_new_rows);
+					tie(E_new_rows, b_new_rows)  = equidistant_subspace(points_exact(all, verts_j));
+					row_offset                  += num_new_rows;
 				}
 
-				// Get the smallest bounding ball of the points
-				// in the simplex, with the added constraint that
-				// the centre x of the ball must satisfy the equation
-				// E * x = b i.e., it lies in the affine subspace E.
+				// Get the smallest bounding ball of the points in the simplex,
+				// constrained to the affine subspace E * x = b.
 				auto&& [centre, sqRadius, success] =
 					constrained_miniball<SolutionPrecision::EXACT>(points_exact(all, verts), E, b);
 				assert(success && "Constrained miniball failed.");
 				bool stack_is_empty = true;
 				if (p == delX.dimension()) {
-					// For maximal simplices there is nothing more to do.
-					simplex->value() = sqrt(to_double(sqRadius));
+					delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
 				} else {
-					// If the simplex is not maximal, check if the stack is empty.
-					for (auto&& [j, verts_j] = tuple{0, verts_by_colour_in_simplex.cbegin()};
-					     verts_j != verts_by_colour_in_simplex.cend();
-					     verts_j++, j++) {
-						if (verts_j->empty()) {
+					for (const size_t j: std::views::iota(size_t{0}, size_t{MAX_NUM_COLOURS})) {
+						const auto& verts_j = verts_by_colour_in_simplex.at(j);
+						if (verts_j.empty()) {
 							continue;
 						}
-						// Get the radius of the j-coloured sphere in the stack.
-						auto rj_squared =
-							(points_exact_q(all, (*verts_j)[0]) - centre).squaredNorm();
-						// Get the distance of the nearest point of colour j to the centre,
-						// among all vertices in cofaces of this simplex.
-						auto squared_dist_to_nearest_pt_of_colour_j =
+						const auto rj_squared =
+							(points_exact_q(all, verts_j[0]) - centre).squaredNorm();
+						const auto squared_dist_to_nearest_pt_of_colour_j =
 							(points_exact_q(all, verts_by_colour_all_cofaces.at(j)).colwise() -
 							 centre)
 								.colwise()
 								.squaredNorm()
 								.minCoeff();
-						// Check if the nearest point is not in the interior of the sphere.
 						stack_is_empty &= (squared_dist_to_nearest_pt_of_colour_j >= rj_squared);
 					}
-					// If the stack is empty, assign the filtration value.
 					if (stack_is_empty) {
-						simplex->value() = sqrt(to_double(sqRadius));
-					} else {
-						auto&& cofacets = simplex->cofacets();
-						if (cofacets.size() == 0) {
-							continue;
-						}
-						simplex->value() = cofacets[0]->value();
-						for (auto&& cofacet: cofacets) {
-							simplex->value() = min(simplex->value(), cofacet->value());
-						}
+						delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
+					} else if (delX.has_cofacets(p, simplex_id)) {
+						Value min_val = numeric_limits<Value>::infinity();
+						delX.for_each_cofacet(p, simplex_id, [&](const Index cofacet_id) -> void {
+							min_val = min(min_val, delX.value_at(p + 1, cofacet_id));
+						});
+						delX.value_at(p, simplex_id) = min_val;
 					}
 				}
 			}
@@ -418,19 +392,22 @@ auto alpha(const MatrixXd& points, const vector<Colour>& colours) -> Filtration 
 
 // Construct the chromatic alpha filtration with parallelisation.
 auto alpha_parallel(
-	const MatrixXd&       points,
-	const vector<Colour>& colours,
-	const int             max_num_threads
+	const MatrixXd&          points,
+	const vector<Colour>&    colours,
+	const std::optional<int> max_num_threads
 ) -> Filtration {
+	if (max_num_threads.has_value() && *max_num_threads <= 0) {
+		throw domain_error("max_num_threads must be positive.");
+	}
 	Filtration delX(delaunay<CGAL::Parallel_tag>(points, colours));
 
 	if (delX.dimension() >= 1) {
 		task_arena arena(
 			constraints{
-				automatic,                                                       // numa_id
-				max_num_threads == 0 ? task_arena::automatic : max_num_threads,  // max_concurrency
-				automatic,                                                       // core_type
-				1  // max_threads_per_core
+				.numa_id              = automatic,
+				.max_concurrency      = max_num_threads.value_or(task_arena::automatic),
+				.core_type            = automatic,
+				.max_threads_per_core = 1
 			}
 		);
 
@@ -440,69 +417,61 @@ auto alpha_parallel(
 		auto&& points_exact   = points.template cast<Mpzf>();
 		auto&& points_exact_q = points.template cast<Quotient<Mpzf>>();
 
-		for (auto&& p = delX.dimension(); p >= 1; p--) {
-			vector<Filtration::Simplex*> simplices;
-			simplices.reserve(delX.simplices()[p].size());
-			for (auto&& [_, simplex_ptr]: delX.simplices()[p]) {
-				simplices.push_back(simplex_ptr);
-			}
-			arena.execute([&] {
+		for (Index p = delX.dimension(); p >= 1; --p) {
+			const Index num_simplices = delX.dim_size(p);
+			arena.execute([&] -> void {
 				parallel_for(
-					blocked_range<size_t>(0, simplices.size(), 500),
-					[&](const blocked_range<size_t>& r) {
-						auto&& to_double = thread_local_to_double.local();
-						for (size_t idx = r.begin(); idx < r.end(); idx++) {
-							auto&& simplex = simplices[idx];
-							auto&& verts   = simplex->vertex_labels();
+					blocked_range<Index>(0, num_simplices, 500),
+					[&](const blocked_range<Index>& r) -> void {
+						auto&&        to_double = thread_local_to_double.local();
+						vector<Index> verts(static_cast<size_t>(p) + 1);
+						vector<Index> cofacet_verts(static_cast<size_t>(p) + 2);
+						for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
+							delX.vertex_idxs_into(p, simplex_id, verts);
 
-							// Partition the vertices of this simplex by colour.
-							array<vector<Index>, MAX_NUM_COLOURS> verts_by_colour_in_simplex;
-							for (auto&& v: verts) {
-								verts_by_colour_in_simplex.at(colours[v]).push_back(v);
+							array<vector<Eigen::Index>, MAX_NUM_COLOURS> verts_by_colour_in_simplex;
+							for (const Index v: verts) {
+								verts_by_colour_in_simplex.at(colours[static_cast<size_t>(v)])
+									.push_back(static_cast<Eigen::Index>(v));
 							}
 
-							// Partition the vertices of all cofaces of the simplex by colour.
-							// verts_by_colour_all_cofaces[j] will have duplicates but this
-							// does not affect correctness.
-							array<vector<Index>, MAX_NUM_COLOURS> verts_by_colour_all_cofaces;
-							for (auto&& cofacet: simplex->cofacets()) {
-								for (auto&& v: cofacet->vertex_labels()) {
-									verts_by_colour_all_cofaces.at(colours[v]).push_back(v);
+							array<vector<Eigen::Index>, MAX_NUM_COLOURS>
+								verts_by_colour_all_cofaces;
+							delX.for_each_cofacet(
+								p,
+								simplex_id,
+								[&](const Index cofacet_id) -> void {
+									delX.vertex_idxs_into(p + 1, cofacet_id, cofacet_verts);
+									for (const Index v: cofacet_verts) {
+										verts_by_colour_all_cofaces
+											.at(colours[static_cast<size_t>(v)])
+											.push_back(static_cast<Eigen::Index>(v));
+									}
+								}
+							);
+
+							Eigen::Index total_rows = 0;
+							for (const auto& verts_j: verts_by_colour_in_simplex) {
+								if (verts_j.size() > 1) {
+									total_rows += static_cast<Eigen::Index>(verts_j.size() - 1);
 								}
 							}
-
-							// For each colour j in the simplex, find the affine subspace
-							// of points equidistant to the vertices of colour j in the simplex.
-							// Suppose this subspace is E_j and is defined by a matrix equation:
-							// E_j * x = b_j.
-							// We append E_j and b_j to the bottom of a matrix E and a vector b.
-							// Then the solution set E of the matrix equation
-							// E * x = b
-							// is the intersection over all j of the affine subspaces E_j.
-							MatrixX<Mpzf> E(0, points.rows());
-							VectorX<Mpzf> b;
-							for (auto&& verts_j: verts_by_colour_in_simplex) {
-								if (verts_j.empty()) {
+							MatrixX<Mpzf> E(total_rows, points.rows());
+							VectorX<Mpzf> b(total_rows);
+							Eigen::Index  row_offset = 0;
+							for (const auto& verts_j: verts_by_colour_in_simplex) {
+								if (verts_j.size() <= 1) {
 									continue;
 								}
-								// Each of these has size at least 1, so the -1 in the following is
-								// safe. The narrowing cast is safe because verts_j.size() is always
-								// at most the number of points, which is less than
-								// Eigen::Index::max().
-								auto num_new_rows = static_cast<Eigen::Index>(verts_j.size() - 1);
-								E.conservativeResize(E.rows() + num_new_rows, Eigen::NoChange);
-								b.conservativeResize(b.rows() + num_new_rows);
-								MatrixX<Mpzf>::BlockXpr E_new_rows = E.bottomRows(num_new_rows);
-								Eigen::VectorBlock<VectorX<Mpzf>> b_new_rows =
-									b(lastN(num_new_rows));
+								const auto num_new_rows =
+									static_cast<Eigen::Index>(verts_j.size() - 1);
+								auto E_new_rows = E.middleRows(row_offset, num_new_rows);
+								auto b_new_rows = b.segment(row_offset, num_new_rows);
 								tie(E_new_rows, b_new_rows) =
 									equidistant_subspace(points_exact(all, verts_j));
+								row_offset += num_new_rows;
 							}
 
-							// Get the smallest bounding ball of the points
-							// in the simplex, with the added constraint that
-							// the centre x of the ball must satisfy the equation
-							// E * x = b i.e., it lies in the affine subspace E.
 							auto&& [centre, sqRadius, success] =
 								constrained_miniball<SolutionPrecision::EXACT>(
 									points_exact(all, verts),
@@ -511,46 +480,39 @@ auto alpha_parallel(
 								);
 							bool stack_is_empty = true;
 							if (p == delX.dimension()) {
-								// For maximal simplices there is nothing more to do
-								simplex->value() = sqrt(to_double(sqRadius));
+								delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
 							} else {
-								// If the simplex is not maximal, check if the stack is empty
-								for (auto&& [j, verts_j] =
-								         tuple{0, verts_by_colour_in_simplex.cbegin()};
-								     verts_j != verts_by_colour_in_simplex.cend();
-								     j++, verts_j++) {
-									if (verts_j->empty()) {
+								for (const size_t j:
+								     std::views::iota(size_t{0}, size_t{MAX_NUM_COLOURS})) {
+									const auto& verts_j = verts_by_colour_in_simplex.at(j);
+									if (verts_j.empty()) {
 										continue;
 									}
-									// Get the radius of the j-coloured sphere in the stack.
-									auto rj_squared =
-										(points_exact_q(all, (*verts_j)[0]) - centre).squaredNorm();
-									// Get the distance of the nearest point of colour j to the
-									// centre, among all vertices in cofaces of this simplex.
-									auto squared_dist_to_nearest_pt_of_colour_j =
+									const auto rj_squared =
+										(points_exact_q(all, verts_j[0]) - centre).squaredNorm();
+									const auto squared_dist_to_nearest_pt_of_colour_j =
 										(points_exact_q(all, verts_by_colour_all_cofaces.at(j))
 										     .colwise() -
 										 centre)
 											.colwise()
 											.squaredNorm()
 											.minCoeff();
-									// Check if the nearest point is not in the interior of the
-									// sphere.
 									stack_is_empty &=
 										(squared_dist_to_nearest_pt_of_colour_j >= rj_squared);
 								}
-								// If the stack is empty, assign the filtration value.
 								if (stack_is_empty) {
-									simplex->value() = sqrt(to_double(sqRadius));
-								} else {
-									auto&& cofacets = simplex->cofacets();
-									if (cofacets.size() == 0) {
-										continue;
-									}
-									simplex->value() = cofacets[0]->value();
-									for (auto&& cofacet: cofacets) {
-										simplex->value() = min(simplex->value(), cofacet->value());
-									}
+									delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
+								} else if (delX.has_cofacets(p, simplex_id)) {
+									Value min_val = numeric_limits<Value>::infinity();
+									delX.for_each_cofacet(
+										p,
+										simplex_id,
+										[&](const Index cofacet_id) -> void {
+											min_val =
+												min(min_val, delX.value_at(p + 1, cofacet_id));
+										}
+									);
+									delX.value_at(p, simplex_id) = min_val;
 								}
 							}
 						}
@@ -566,27 +528,29 @@ auto alpha_parallel(
 // Create the chromatic Delaunay-Čech complex.
 auto delaunay_cech(const MatrixXd& points, const vector<Colour>& colours) -> Filtration {
 	Filtration delX(delaunay(points, colours));
-	auto       points_exact   = points.template cast<Mpzf>();
+	const auto points_exact   = points.template cast<Mpzf>();
 	auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
 	const auto one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
 	auto       to_double      = TypeConverter<cmb::SolutionExactType, double>{};
 	if (delX.dimension() >= 1) {
-		for (auto&& p = delX.dimension(); p > 1; p--) {
-			for (auto&& [_, simplex]: delX.simplices()[p]) {
-				auto&& verts = simplex->vertex_labels();
+		for (Index p = delX.dimension(); p > 1; --p) {
+			vector<Index> verts(static_cast<size_t>(p) + 1);
+			for (const Index simplex_id: std::views::iota(Index{0}, delX.dim_size(p))) {
+				delX.vertex_idxs_into(p, simplex_id, verts);
 				auto&& [centre, sqRadius, success] =
 					miniball<SolutionPrecision::EXACT>(points_exact(all, verts));
 				assert(success && "Miniball failed.");
-				simplex->value() = sqrt(to_double(sqRadius));
+				delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
 			}
 		}
 		// Fast version for dimension 1.
-		for (auto&& [idx, edge]: delX.simplices()[1]) {
-			auto&& verts = edge->vertex_labels();
-			// We use exact types here for consistency with the calculations in higher
-			// dimensions.
-			edge->value() = sqrt(to_double(
-				(points_exact_q.col(verts[0]) - points_exact_q.col(verts[1])).squaredNorm() *
+		array<Index, 2> verts{};
+		for (const Index edge_id: std::views::iota(Index{0}, delX.dim_size(1))) {
+			delX.vertex_idxs_into(1, edge_id, verts);
+			delX.value_at(1, edge_id) = sqrt(to_double(
+				(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
+				 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
+					.squaredNorm() *
 				one_by_four
 			));
 		}
@@ -596,10 +560,13 @@ auto delaunay_cech(const MatrixXd& points, const vector<Colour>& colours) -> Fil
 
 // Create the chromatic Delaunay--Čech complex.
 auto delaunay_cech_parallel(
-	const MatrixXd&       points,
-	const vector<Colour>& colours,
-	const int             max_num_threads
+	const MatrixXd&          points,
+	const vector<Colour>&    colours,
+	const std::optional<int> max_num_threads
 ) -> Filtration {
+	if (max_num_threads.has_value() && *max_num_threads <= 0) {
+		throw domain_error("max_num_threads must be positive.");
+	}
 	Filtration delX(delaunay<CGAL::Parallel_tag>(points, colours));
 	auto       points_exact   = points.template cast<Mpzf>();
 	auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
@@ -607,44 +574,47 @@ auto delaunay_cech_parallel(
 	if (delX.dimension() >= 1) {
 		task_arena arena(
 			constraints{
-				automatic,                                                       // numa_id
-				max_num_threads == 0 ? task_arena::automatic : max_num_threads,  // max_concurrency
-				automatic,                                                       // core_type
-				1  // max_threads_per_core
+				.numa_id              = automatic,
+				.max_concurrency      = max_num_threads.value_or(task_arena::automatic),
+				.core_type            = automatic,
+				.max_threads_per_core = 1
 			}
 		);
 
 		enumerable_thread_specific<TypeConverter<cmb::SolutionExactType, double>>
 			thread_local_to_double;
 
-		vector<Filtration::Simplex*> simplices;
-		simplices.reserve(delX.size());
-		for (auto&& p = delX.dimension(); p >= 1; p--) {
-			for (auto&& [_, simplex_ptr]: delX.simplices()[p]) {
-				simplices.push_back(simplex_ptr);
-			}
-		}
-
-		arena.execute([&] {
-			parallel_for(
-				blocked_range<size_t>(0, simplices.size(), 500),
-				[&](const blocked_range<size_t>& r) {
-					auto&& to_double = thread_local_to_double.local();
-					for (size_t idx = r.begin(); idx < r.end(); idx++) {
-						auto&& simplex = simplices[idx];
-						auto&& verts   = simplex->vertex_labels();
-						if (simplex->dimension() > 1) {
+		arena.execute([&] -> void {
+			for (Index p = delX.dimension(); p > 1; --p) {
+				const Index num_simplices = delX.dim_size(p);
+				parallel_for(
+					blocked_range<Index>(0, num_simplices, 500),
+					[&](const blocked_range<Index>& r) -> void {
+						auto&&        to_double = thread_local_to_double.local();
+						vector<Index> verts(static_cast<size_t>(p) + 1);
+						for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
+							delX.vertex_idxs_into(p, simplex_id, verts);
 							auto&& [centre, sqRadius, success] =
 								miniball<SolutionPrecision::EXACT>(points_exact(all, verts).eval());
-							simplex->value() = sqrt(to_double(sqRadius));
-						} else {
-							simplex->value() = sqrt(to_double(
-								(points_exact_q.col(verts[0]).eval() -
-								 points_exact_q.col(verts[1]).eval())
-									.squaredNorm() *
-								one_by_four
-							));
+							delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
 						}
+					}
+				);
+			}
+			const Index num_edges = delX.dim_size(1);
+			parallel_for(
+				blocked_range<Index>(0, num_edges, 2000),
+				[&](const blocked_range<Index>& r) -> void {
+					auto&&          to_double = thread_local_to_double.local();
+					array<Index, 2> verts{};
+					for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
+						delX.vertex_idxs_into(1, edge_id, verts);
+						delX.value_at(1, edge_id) = sqrt(to_double(
+							(points_exact_q.col(static_cast<Eigen::Index>(verts[0])).eval() -
+							 points_exact_q.col(static_cast<Eigen::Index>(verts[1])).eval())
+								.squaredNorm() *
+							one_by_four
+						));
 					}
 				}
 			);

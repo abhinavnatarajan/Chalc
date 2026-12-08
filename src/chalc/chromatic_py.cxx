@@ -1,5 +1,6 @@
 #include <boost/type_traits/type_with_alignment.hpp>
 #include <chalc/chromatic/chromatic.h>
+#include <optional>
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -13,15 +14,11 @@ PYBIND11_MODULE(chromatic, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::delaunay_cech_parallel;
 	using chalc::delaunay_rips;
 	using chalc::delaunay_rips_parallel;
-	using chalc::Index;
-	using chalc::Label;
 	using chalc::MAX_NUM_COLOURS;
 	using std::tuple;
 	using std::vector;
 	namespace py = pybind11;
 
-	py::object log_warn =
-		py::module_::import("logging").attr("getLogger")("chalc.chromatic").attr("warning");
 	m.doc() = "Module containing geometry routines to compute chromatic Delaunay filtrations.";
 	m.attr("MaxColoursChromatic") = py::int_(MAX_NUM_COLOURS);
 	m.def(
@@ -64,8 +61,8 @@ Raises:
 		>= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
 		or if the length of ``colours`` does not match the number of points.
 	RuntimeError:
-		If the dimension of the point cloud + the number of colours is too large
-		for computations to run without overflowing.
+		If the number of points, simplices per dimension, or stratified dimension
+		exceeds internal integer capacity.
 
 Returns:
 	The Delaunay triangulation.
@@ -79,7 +76,7 @@ Returns:
 			"delaunay_rips",
 			[](const Eigen::MatrixXd&        points,
 			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const int                     max_num_threads) -> chalc::Filtration {
+			   const std::optional<int>      max_num_threads) -> chalc::Filtration {
 				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
 				if (max_num_threads == 1) {
 					return delaunay_rips(points, colours);
@@ -89,13 +86,13 @@ Returns:
 			},
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = 0
+			py::arg("max_num_threads") = py::none()
 		)
 		.def(
 			"delaunay_rips",
-			[](const Eigen::MatrixXd& points,
-			   const vector<Colour>&  colours,
-			   const int              max_num_threads) -> chalc::Filtration {
+			[](const Eigen::MatrixXd&   points,
+			   const vector<Colour>&    colours,
+			   const std::optional<int> max_num_threads) -> chalc::Filtration {
 				if (max_num_threads == 1) {
 					return delaunay_rips(points, colours);
 				} else {
@@ -108,7 +105,7 @@ Args:
 	points : Numpy matrix whose columns are points in the point cloud.
 	colours : List or numpy array of integers describing the colours of the points.
 	max_num_threads: Hint for maximum number of parallel threads to use.
-		If non-positive, the number of threads to use is automatically determined
+		If ``None``, the number of threads to use is automatically determined
 		by the threading library (Intel OneAPI TBB). Note that this may be less
 		than the number of available CPU cores depending on the number of points
 		and the system load.
@@ -120,10 +117,11 @@ Raises:
 	ValueError:
 		If any value in ``colours`` is
 		>= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-		or if the length of ``colours`` does not match the number of points.
+		if the length of ``colours`` does not match the number of points,
+		or if ``max_num_threads`` is non-positive.
 	RuntimeError:
-		If the dimension of the point cloud + the number of colours is too large
-		for computations to run without overflowing.
+		If the number of points, simplices per dimension, or stratified dimension
+		exceeds internal integer capacity.
 
 Notes:
 	The chromatic Delaunay--Rips filtration of the point cloud
@@ -141,13 +139,13 @@ See Also:
 )docstring",
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = 0
+			py::arg("max_num_threads") = py::none()
 		)
 		.def(
 			"alpha",
 			[](const Eigen::MatrixXd&        points,
 			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const int                     max_num_threads) -> chalc::Filtration {
+			   const std::optional<int>      max_num_threads) -> chalc::Filtration {
 				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
 				if (max_num_threads == 1) {
 					return alpha(points, colours);
@@ -157,13 +155,13 @@ See Also:
 			},
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = 0
+			py::arg("max_num_threads") = py::none()
 		)
 		.def(
 			"alpha",
-			[](const Eigen::MatrixXd& points,
-			   const vector<Colour>&  colours,
-			   const int              max_num_threads) -> chalc::Filtration {
+			[](const Eigen::MatrixXd&   points,
+			   const vector<Colour>&    colours,
+			   const std::optional<int> max_num_threads) -> chalc::Filtration {
 				if (max_num_threads == 1) {
 					return alpha(points, colours);
 				} else {
@@ -176,7 +174,7 @@ Args:
 	points : Numpy matrix whose columns are points in the point cloud.
 	colours : List or numpy array of integers describing the colours of the points.
 	max_num_threads: Hint for maximum number of parallel threads to use.
-		If non-positive, the number of threads to use is automatically determined
+		If ``None``, the number of threads to use is automatically determined
 		by the threading library (Intel OneAPI TBB). Note that this may be less
 		than the number of available CPU cores depending on the number of points
 		and the system load.
@@ -188,10 +186,11 @@ Raises:
 	ValueError:
 		If any value in ``colours`` is
 		>= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-		or if the length of ``colours`` does not match the number of points.
+		if the length of ``colours`` does not match the number of points,
+		or if ``max_num_threads`` is non-positive.
 	RuntimeError:
-		If the dimension of the point cloud + the number of colours is too large
-		for computations to run without overflowing.
+		If the number of points, simplices per dimension, or stratified dimension
+		exceeds internal integer capacity.
 
 Notes:
 	:func:`chalc.chromatic.delaunay_cech` has the same 6-pack of persistent homology, and often
@@ -203,13 +202,13 @@ See Also:
 )docstring",
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = 0
+			py::arg("max_num_threads") = py::none()
 		)
 		.def(
 			"delaunay_cech",
 			[](const Eigen::MatrixXd&        points,
 			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const int                     max_num_threads) -> chalc::Filtration {
+			   const std::optional<int>      max_num_threads) -> chalc::Filtration {
 				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
 				if (max_num_threads == 1) {
 					return delaunay_cech(points, colours);
@@ -219,13 +218,13 @@ See Also:
 			},
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = 0
+			py::arg("max_num_threads") = py::none()
 		)
 		.def(
 			"delaunay_cech",
-			[](const Eigen::MatrixXd& points,
-			   const vector<Colour>&  colours,
-			   const int              max_num_threads) -> chalc::Filtration {
+			[](const Eigen::MatrixXd&   points,
+			   const vector<Colour>&    colours,
+			   const std::optional<int> max_num_threads) -> chalc::Filtration {
 				if (max_num_threads == 1) {
 					return delaunay_cech(points, colours);
 				} else {
@@ -238,7 +237,7 @@ Args:
 	points : Numpy matrix whose columns are points in the point cloud.
 	colours : List or numpy array of integers describing the colours of the points.
 	max_num_threads: Hint for maximum number of parallel threads to use.
-		If non-positive, the number of threads to use is automatically determined
+		If ``None``, the number of threads to use is automatically determined
 		by the threading library (Intel OneAPI TBB). Note that this may be less
 		than the number of available CPU cores depending on the number of points
 		and the system load.
@@ -250,10 +249,11 @@ Raises:
 	ValueError :
 		If any value in ``colours`` is
 		>= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-		or if the length of ``colours`` does not match the number of points.
+		if the length of ``colours`` does not match the number of points,
+		or if ``max_num_threads`` is non-positive.
 	RuntimeError:
-		If the dimension of the point cloud + the number of colours is too large
-		for computations to run without overflowing.
+		If the number of points, simplices per dimension, or stratified dimension
+		exceeds internal integer capacity.
 
 Notes:
 	The chromatic Delaunay--Čech filtration of the point cloud
@@ -267,6 +267,6 @@ See Also:
 )docstring",
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = 0
+			py::arg("max_num_threads") = py::none()
 		);
 }
