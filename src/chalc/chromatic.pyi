@@ -15,13 +15,17 @@ __all__: list[str] = ["MaxColoursChromatic", "alpha", "delaunay", "delaunay_cech
 def alpha(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
+	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
+	exact_precision: bool = False,
 ) -> chalc.filtration.Filtration: ...
 @typing.overload
 def alpha(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex],
+	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
+	exact_precision: bool = False,
 ) -> chalc.filtration.Filtration:
 	"""
 	Compute the chromatic alpha filtration of a coloured point cloud.
@@ -29,11 +33,18 @@ def alpha(
 	Args:
 		points : Numpy matrix whose columns are points in the point cloud.
 		colours : List or numpy array of integers describing the colours of the points.
-		max_num_threads: Hint for maximum number of parallel threads to use.
+		max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
 			If ``None``, the number of threads to use is automatically determined
 			by the threading library (Intel OneAPI TBB). Note that this may be less
 			than the number of available CPU cores depending on the number of points
 			and the system load.
+		exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+			(fast double precision with automatic exact-precision fallback). When ``False``
+			(default), the filtration value for each simplex is computed in IEEE-754
+			``double`` using SVD with automatic single-simplex fallback to exact arithmetic
+			whenever ill-conditioning, near-degeneracy, or an ambiguous empty-stack predicate
+			is detected. When ``True``, constrained miniballs and empty-stack predicates are
+			evaluated directly in exact arithmetic (``CGAL::Mpzf`` and CGAL's exact QP solver).
 
 	Returns:
 		The chromatic alpha filtration.
@@ -51,6 +62,13 @@ def alpha(
 	Notes:
 		:func:`chalc.chromatic.delaunay_cech` has the same 6-pack of persistent homology, and often
 		has slightly better performance.
+
+		Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+		- The returned complex is always a valid monotonic filtration
+	          (``filtration.is_filtration() == True``).
+		- Single-threaded (``max_num_threads=1``) and parallel executions produce
+	          bitwise-identical filtration values and canonical boundary matrices.
 
 	See Also:
 		:func:`delaunay_rips`, :func:`delaunay_cech`
@@ -93,13 +111,17 @@ def delaunay(
 def delaunay_cech(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
+	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
+	exact_precision: bool = False,
 ) -> chalc.filtration.Filtration: ...
 @typing.overload
 def delaunay_cech(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex],
+	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
+	exact_precision: bool = False,
 ) -> chalc.filtration.Filtration:
 	"""
 	Compute the chromatic Delaunay--Čech filtration of a coloured point cloud.
@@ -107,11 +129,17 @@ def delaunay_cech(
 	Args:
 		points : Numpy matrix whose columns are points in the point cloud.
 		colours : List or numpy array of integers describing the colours of the points.
-		max_num_threads: Hint for maximum number of parallel threads to use.
+		max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
 			If ``None``, the number of threads to use is automatically determined
 			by the threading library (Intel OneAPI TBB). Note that this may be less
 			than the number of available CPU cores depending on the number of points
 			and the system load.
+		exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+			(fast double precision with automatic exact-precision fallback). When ``False``
+			(default), minimum enclosing balls are computed in IEEE-754 ``double`` using
+			SVD with automatic exact fallback on ill-conditioned, near-degenerate, or
+			monotonicity-inverting simplices. When ``True``, minimum enclosing balls are
+			computed directly in exact arithmetic (``CGAL::Mpzf`` and CGAL's exact QP solver).
 
 	Returns:
 		The chromatic Delaunay--Čech filtration.
@@ -132,6 +160,13 @@ def delaunay_cech(
 		but with Čech filtration times. Despite the different filtration values,
 		it has the same persistent homology as the chromatic alpha filtration.
 
+		Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+		- The returned complex is always a valid monotonic filtration
+	          (``filtration.is_filtration() == True``).
+		- Single-threaded (``max_num_threads=1``) and parallel executions produce
+	          bitwise-identical filtration values and canonical boundary matrices.
+
 	See Also:
 		:func:`alpha`, :func:`delaunay_rips`
 	"""
@@ -140,13 +175,17 @@ def delaunay_cech(
 def delaunay_rips(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
+	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
+	exact_precision: bool = False,
 ) -> chalc.filtration.Filtration: ...
 @typing.overload
 def delaunay_rips(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 	colours: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex],
+	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
+	exact_precision: bool = False,
 ) -> chalc.filtration.Filtration:
 	"""
 	Compute the chromatic Delaunay--Rips filtration of a coloured point cloud.
@@ -154,11 +193,17 @@ def delaunay_rips(
 	Args:
 		points : Numpy matrix whose columns are points in the point cloud.
 		colours : List or numpy array of integers describing the colours of the points.
-		max_num_threads: Hint for maximum number of parallel threads to use.
+		max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
 			If ``None``, the number of threads to use is automatically determined
 			by the threading library (Intel OneAPI TBB). Note that this may be less
 			than the number of available CPU cores depending on the number of points
 			and the system load.
+		exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+			(double precision with automatic exact-precision fallback). When ``False`` (default),
+			edge lengths are computed in IEEE-754 ``double`` with automatic exact fallback on
+			extreme coordinate scales that overflow or underflow. When ``True``, edge lengths
+			are computed directly in exact rational arithmetic (``CGAL::Quotient<CGAL::Mpzf>``)
+			before rounding to ``float``.
 
 	Returns:
 		The chromatic Delaunay--Rips filtration.
@@ -182,6 +227,13 @@ def delaunay_rips(
 		With this convention, the chromatic Delaunay--Rips filtration
 		and chromatic alpha filtration have the same persistence diagrams
 		in degree zero.
+
+		Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+		- The returned complex is always a valid monotonic filtration
+	          (``filtration.is_filtration() == True``).
+		- Single-threaded (``max_num_threads=1``) and parallel executions produce
+	          bitwise-identical filtration values and canonical boundary matrices.
 
 	See Also:
 		:func:`alpha`, :func:`delaunay_cech`

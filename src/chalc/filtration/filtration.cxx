@@ -389,6 +389,37 @@ void Filtration::propagate_filt_values_down(const Index start_dim) noexcept {
 	}
 }
 
+void Filtration::propagate_filt_values_down(const Index dim, const Index simplex_idx) {
+	if (dim <= 1 || dim > state_->cur_dim) {
+		return;
+	}
+	const Value target_val = state_->storage_by_dim[static_cast<size_t>(dim)]
+	                             .simplices[static_cast<size_t>(simplex_idx)]
+	                             .filt_value;
+
+	// Propagate target_val downward breadth-first, processing one dimension at a time for
+	// cache locality over storage_by_dim[p - 1].simplices. Because every lowered face is
+	// clamped to the same target_val, testing (facet_val > target_val) guarantees that a
+	// shared face is lowered and enqueued into next_level at most once without an extra
+	// visited set.
+	vector<Index> current_level{simplex_idx};
+	vector<Index> next_level;
+	for (auto p = static_cast<size_t>(dim); p >= 2 && !current_level.empty(); --p) {
+		auto& lower_simplices = state_->storage_by_dim[p - 1].simplices;
+		next_level.clear();
+		for (const Index parent_idx: current_level) {
+			for (const Index facet_idx: facets_of(*state_, p, parent_idx)) {
+				Value& facet_val = lower_simplices[static_cast<size_t>(facet_idx)].filt_value;
+				if (facet_val > target_val) {
+					facet_val = target_val;
+					next_level.push_back(facet_idx);
+				}
+			}
+		}
+		current_level.swap(next_level);
+	}
+}
+
 void Filtration::propagate_colours() noexcept {
 	for (const size_t d: iota(size_t{1}, static_cast<size_t>(state_->cur_dim) + 1)) {
 		auto&       cur_dim_storage  = state_->storage_by_dim[d];

@@ -8,6 +8,7 @@
 PYBIND11_MODULE(chromatic, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::alpha;
 	using chalc::alpha_parallel;
+	using chalc::ArithmeticPrecision;
 	using chalc::Colour;
 	using chalc::delaunay;
 	using chalc::delaunay_cech;
@@ -21,6 +22,17 @@ PYBIND11_MODULE(chromatic, m, pybind11::mod_gil_not_used()) {  // NOLINT
 
 	m.doc() = "Module containing geometry routines to compute chromatic Delaunay filtrations.";
 	m.attr("MaxColoursChromatic") = py::int_(MAX_NUM_COLOURS);
+#ifndef NDEBUG
+	m.def(
+		"_last_fallback_stats",
+		[]() -> tuple<size_t, size_t> {
+			const auto stats = chalc::last_fallback_stats();
+			return {stats.total_checks, stats.exact_fallbacks};
+		},
+		"Internal debug-only diagnostic returning (total_checks, exact_fallbacks) from the most "
+		"recent exact_precision=False filtration call."
+	);
+#endif
 	m.def(
 		 "delaunay",
 		 [](const Eigen::MatrixXd&        points,
@@ -76,39 +88,75 @@ Returns:
 			"delaunay_rips",
 			[](const Eigen::MatrixXd&        points,
 			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const std::optional<int>      max_num_threads) -> chalc::Filtration {
+			   const std::optional<int>      max_num_threads,
+			   const bool                    exact_precision) -> chalc::Filtration {
 				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
-				if (max_num_threads == 1) {
-					return delaunay_rips(points, colours);
-				} else {
-					return delaunay_rips_parallel(points, colours, max_num_threads);
+				if (exact_precision) {
+					if (max_num_threads == 1) {
+						return delaunay_rips<ArithmeticPrecision::EXACT>(points, colours);
+					}
+					return delaunay_rips_parallel<ArithmeticPrecision::EXACT>(
+						points,
+						colours,
+						max_num_threads
+					);
 				}
+				if (max_num_threads == 1) {
+					return delaunay_rips<ArithmeticPrecision::DOUBLE>(points, colours);
+				}
+				return delaunay_rips_parallel<ArithmeticPrecision::DOUBLE>(
+					points,
+					colours,
+					max_num_threads
+				);
 			},
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = py::none()
+			py::kw_only(),
+			py::arg("max_num_threads") = py::none(),
+			py::arg("exact_precision") = false
 		)
 		.def(
 			"delaunay_rips",
 			[](const Eigen::MatrixXd&   points,
 			   const vector<Colour>&    colours,
-			   const std::optional<int> max_num_threads) -> chalc::Filtration {
-				if (max_num_threads == 1) {
-					return delaunay_rips(points, colours);
-				} else {
-					return delaunay_rips_parallel(points, colours, max_num_threads);
+			   const std::optional<int> max_num_threads,
+			   const bool               exact_precision) -> chalc::Filtration {
+				if (exact_precision) {
+					if (max_num_threads == 1) {
+						return delaunay_rips<ArithmeticPrecision::EXACT>(points, colours);
+					}
+					return delaunay_rips_parallel<ArithmeticPrecision::EXACT>(
+						points,
+						colours,
+						max_num_threads
+					);
 				}
+				if (max_num_threads == 1) {
+					return delaunay_rips<ArithmeticPrecision::DOUBLE>(points, colours);
+				}
+				return delaunay_rips_parallel<ArithmeticPrecision::DOUBLE>(
+					points,
+					colours,
+					max_num_threads
+				);
 			},
 			R"docstring(Compute the chromatic Delaunay--Rips filtration of a coloured point cloud.
 
 Args:
 	points : Numpy matrix whose columns are points in the point cloud.
 	colours : List or numpy array of integers describing the colours of the points.
-	max_num_threads: Hint for maximum number of parallel threads to use.
+	max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
 		If ``None``, the number of threads to use is automatically determined
 		by the threading library (Intel OneAPI TBB). Note that this may be less
 		than the number of available CPU cores depending on the number of points
 		and the system load.
+	exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+		(double precision with automatic exact-precision fallback). When ``False`` (default),
+		edge lengths are computed in IEEE-754 ``double`` with automatic exact fallback on
+		extreme coordinate scales that overflow or underflow. When ``True``, edge lengths
+		are computed directly in exact rational arithmetic (``CGAL::Quotient<CGAL::Mpzf>``)
+		before rounding to ``float``.
 
 Returns:
 	The chromatic Delaunay--Rips filtration.
@@ -133,51 +181,97 @@ Notes:
 	and chromatic alpha filtration have the same persistence diagrams
 	in degree zero.
 
+	Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+	- The returned complex is always a valid monotonic filtration
+	  (``filtration.is_filtration() == True``).
+	- Single-threaded (``max_num_threads=1``) and parallel executions produce
+	  bitwise-identical filtration values and canonical boundary matrices.
+
 See Also:
 	:func:`alpha`, :func:`delaunay_cech`
 
 )docstring",
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = py::none()
+			py::kw_only(),
+			py::arg("max_num_threads") = py::none(),
+			py::arg("exact_precision") = false
 		)
 		.def(
 			"alpha",
 			[](const Eigen::MatrixXd&        points,
 			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const std::optional<int>      max_num_threads) -> chalc::Filtration {
+			   const std::optional<int>      max_num_threads,
+			   const bool                    exact_precision) -> chalc::Filtration {
 				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
-				if (max_num_threads == 1) {
-					return alpha(points, colours);
-				} else {
-					return alpha_parallel(points, colours, max_num_threads);
+				if (exact_precision) {
+					if (max_num_threads == 1) {
+						return alpha<ArithmeticPrecision::EXACT>(points, colours);
+					}
+					return alpha_parallel<ArithmeticPrecision::EXACT>(
+						points,
+						colours,
+						max_num_threads
+					);
 				}
+				if (max_num_threads == 1) {
+					return alpha<ArithmeticPrecision::DOUBLE>(points, colours);
+				}
+				return alpha_parallel<ArithmeticPrecision::DOUBLE>(
+					points,
+					colours,
+					max_num_threads
+				);
 			},
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = py::none()
+			py::kw_only(),
+			py::arg("max_num_threads") = py::none(),
+			py::arg("exact_precision") = false
 		)
 		.def(
 			"alpha",
 			[](const Eigen::MatrixXd&   points,
 			   const vector<Colour>&    colours,
-			   const std::optional<int> max_num_threads) -> chalc::Filtration {
-				if (max_num_threads == 1) {
-					return alpha(points, colours);
-				} else {
-					return alpha_parallel(points, colours, max_num_threads);
+			   const std::optional<int> max_num_threads,
+			   const bool               exact_precision) -> chalc::Filtration {
+				if (exact_precision) {
+					if (max_num_threads == 1) {
+						return alpha<ArithmeticPrecision::EXACT>(points, colours);
+					}
+					return alpha_parallel<ArithmeticPrecision::EXACT>(
+						points,
+						colours,
+						max_num_threads
+					);
 				}
+				if (max_num_threads == 1) {
+					return alpha<ArithmeticPrecision::DOUBLE>(points, colours);
+				}
+				return alpha_parallel<ArithmeticPrecision::DOUBLE>(
+					points,
+					colours,
+					max_num_threads
+				);
 			},
 			R"docstring(Compute the chromatic alpha filtration of a coloured point cloud.
 
 Args:
 	points : Numpy matrix whose columns are points in the point cloud.
 	colours : List or numpy array of integers describing the colours of the points.
-	max_num_threads: Hint for maximum number of parallel threads to use.
+	max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
 		If ``None``, the number of threads to use is automatically determined
 		by the threading library (Intel OneAPI TBB). Note that this may be less
 		than the number of available CPU cores depending on the number of points
 		and the system load.
+	exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+		(fast double precision with automatic exact-precision fallback). When ``False``
+		(default), the filtration value for each simplex is computed in IEEE-754
+		``double`` using SVD with automatic single-simplex fallback to exact arithmetic
+		whenever ill-conditioning, near-degeneracy, or an ambiguous empty-stack predicate
+		is detected. When ``True``, constrained miniballs and empty-stack predicates are
+		evaluated directly in exact arithmetic (``CGAL::Mpzf`` and CGAL's exact QP solver).
 
 Returns:
 	The chromatic alpha filtration.
@@ -196,51 +290,96 @@ Notes:
 	:func:`chalc.chromatic.delaunay_cech` has the same 6-pack of persistent homology, and often
 	has slightly better performance.
 
+	Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+	- The returned complex is always a valid monotonic filtration
+	  (``filtration.is_filtration() == True``).
+	- Single-threaded (``max_num_threads=1``) and parallel executions produce
+	  bitwise-identical filtration values and canonical boundary matrices.
+
 See Also:
 	:func:`delaunay_rips`, :func:`delaunay_cech`
 
 )docstring",
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = py::none()
+			py::kw_only(),
+			py::arg("max_num_threads") = py::none(),
+			py::arg("exact_precision") = false
 		)
 		.def(
 			"delaunay_cech",
 			[](const Eigen::MatrixXd&        points,
 			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const std::optional<int>      max_num_threads) -> chalc::Filtration {
+			   const std::optional<int>      max_num_threads,
+			   const bool                    exact_precision) -> chalc::Filtration {
 				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
-				if (max_num_threads == 1) {
-					return delaunay_cech(points, colours);
-				} else {
-					return delaunay_cech_parallel(points, colours, max_num_threads);
+				if (exact_precision) {
+					if (max_num_threads == 1) {
+						return delaunay_cech<ArithmeticPrecision::EXACT>(points, colours);
+					}
+					return delaunay_cech_parallel<ArithmeticPrecision::EXACT>(
+						points,
+						colours,
+						max_num_threads
+					);
 				}
+				if (max_num_threads == 1) {
+					return delaunay_cech<ArithmeticPrecision::DOUBLE>(points, colours);
+				}
+				return delaunay_cech_parallel<ArithmeticPrecision::DOUBLE>(
+					points,
+					colours,
+					max_num_threads
+				);
 			},
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = py::none()
+			py::kw_only(),
+			py::arg("max_num_threads") = py::none(),
+			py::arg("exact_precision") = false
 		)
 		.def(
 			"delaunay_cech",
 			[](const Eigen::MatrixXd&   points,
 			   const vector<Colour>&    colours,
-			   const std::optional<int> max_num_threads) -> chalc::Filtration {
-				if (max_num_threads == 1) {
-					return delaunay_cech(points, colours);
-				} else {
-					return delaunay_cech_parallel(points, colours, max_num_threads);
+			   const std::optional<int> max_num_threads,
+			   const bool               exact_precision) -> chalc::Filtration {
+				if (exact_precision) {
+					if (max_num_threads == 1) {
+						return delaunay_cech<ArithmeticPrecision::EXACT>(points, colours);
+					}
+					return delaunay_cech_parallel<ArithmeticPrecision::EXACT>(
+						points,
+						colours,
+						max_num_threads
+					);
 				}
+				if (max_num_threads == 1) {
+					return delaunay_cech<ArithmeticPrecision::DOUBLE>(points, colours);
+				}
+				return delaunay_cech_parallel<ArithmeticPrecision::DOUBLE>(
+					points,
+					colours,
+					max_num_threads
+				);
 			},
 			R"docstring(Compute the chromatic Delaunay--Čech filtration of a coloured point cloud.
 
 Args:
 	points : Numpy matrix whose columns are points in the point cloud.
 	colours : List or numpy array of integers describing the colours of the points.
-	max_num_threads: Hint for maximum number of parallel threads to use.
+	max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
 		If ``None``, the number of threads to use is automatically determined
 		by the threading library (Intel OneAPI TBB). Note that this may be less
 		than the number of available CPU cores depending on the number of points
 		and the system load.
+	exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+		(fast double precision with automatic exact-precision fallback). When ``False``
+		(default), minimum enclosing balls are computed in IEEE-754 ``double`` using
+		SVD with automatic exact fallback on ill-conditioned, near-degenerate, or
+		monotonicity-inverting simplices. When ``True``, minimum enclosing balls are
+		computed directly in exact arithmetic (``CGAL::Mpzf`` and CGAL's exact QP solver).
 
 Returns:
 	The chromatic Delaunay--Čech filtration.
@@ -261,12 +400,21 @@ Notes:
 	but with Čech filtration times. Despite the different filtration values,
 	it has the same persistent homology as the chromatic alpha filtration.
 
+	Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+	- The returned complex is always a valid monotonic filtration
+	  (``filtration.is_filtration() == True``).
+	- Single-threaded (``max_num_threads=1``) and parallel executions produce
+	  bitwise-identical filtration values and canonical boundary matrices.
+
 See Also:
 	:func:`alpha`, :func:`delaunay_rips`
 
 )docstring",
 			py::arg("points"),
 			py::arg("colours"),
-			py::arg("max_num_threads") = py::none()
+			py::kw_only(),
+			py::arg("max_num_threads") = py::none(),
+			py::arg("exact_precision") = false
 		);
 }

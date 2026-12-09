@@ -114,6 +114,8 @@ Simplices are grouped by dimension and assigned dense per-dimension IDs
 ``v`` is always ``v``. For higher dimensions (``d >= 1``), IDs are arbitrary
 insertion-order indices local to this filtration instance and carry no semantic
 meaning or cross-filtration stability guarantees.
+This class supports filtrations with at most :math:`2^{32}-1` vertices and
+:math:`2^{32}-1` simplices in each dimension.
 
 ``Filtration`` implements ``collections.abc.Sized``, ``collections.abc.Iterable``,
 and ``collections.abc.Container`` (membership tests accept vertex sequences).
@@ -376,7 +378,8 @@ Args:
 				     std::views::iota(size_t{0}, static_cast<size_t>(self.max_dimension()) + 1)) {
 					py::dict   dim_dict;
 					const auto dim = static_cast<Index>(d);
-					for (const Index label: std::views::iota(Index{0}, self.dim_size(dim))) {
+					for (const Index label:
+					     std::views::iota(Index{0}, self.size_in_dimension(dim))) {
 						dim_dict[py::int_(label)] = py::cast(self.get_simplex(dim, label));
 					}
 					result.append(std::move(dim_dict));

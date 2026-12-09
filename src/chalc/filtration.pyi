@@ -17,6 +17,8 @@ class Filtration:
 	``v`` is always ``v``. For higher dimensions (``d >= 1``), IDs are arbitrary
 	insertion-order indices local to this filtration instance and carry no semantic
 	meaning or cross-filtration stability guarantees.
+	This class supports filtrations with at most :math:`2^{32}-1` vertices and
+	:math:`2^{32}-1` simplices in each dimension.
 
 	``Filtration`` implements ``collections.abc.Sized``, ``collections.abc.Iterable``,
 	and ``collections.abc.Container`` (membership tests accept vertex sequences).

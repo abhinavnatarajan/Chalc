@@ -18,7 +18,7 @@
 namespace chalc {
 // The type for filtration values.
 using Value = double;
-// Dense arbitrary per-dimension simplex index (0 .. dim_size(d) - 1).
+// Dense arbitrary per-dimension simplex index (0 .. size_in_dimension(d) - 1).
 // The indices carry no semantic meaning and are assigned in storage order.
 using Index = uint32_t;
 static_assert(
@@ -162,7 +162,7 @@ struct Filtration {
 
 	// Returns the number of simplices in a given dimension (0 if dim > max_dimension).
 	[[nodiscard]]
-	auto dim_size(const Index dim) const noexcept -> Index {
+	auto size_in_dimension(const Index dim) const noexcept -> Index {
 		if (dim > state_->max_dimension) {
 			return 0;
 		}
@@ -236,6 +236,24 @@ struct Filtration {
 		}
 	}
 
+	// Invoke `fn(facet_id)` for each facet of `(dim, id)` in dimension `dim - 1` (requires dim >=
+	// 1).
+	template <typename Fn>
+	void for_each_facet(const Index dim, const Index id, const Fn& fn) const {
+		for (const Index facet_id: facets_of(*state_, static_cast<size_t>(dim), id)) {
+			fn(facet_id);
+		}
+	}
+
+	// Min-fold filtration values downwards from start_dim across all simplices in dims [1,
+	// start_dim - 1]. If start_dim <= 1 or cur_dim <= 1, does nothing.
+	void propagate_filt_values_down(const Index start_dim) noexcept;
+
+	// Propagate the filtration value of a single simplex (dim, simplex_idx) downwards
+	// breadth-first (one dimension at a time from dim - 1 down to 1), clamping any proper
+	// face whose filtration value currently exceeds value_at(dim, simplex_idx).
+	void propagate_filt_values_down(const Index dim, const Index simplex_idx);
+
 	// Returns the boundary matrix of the filtration.
 	// Output order is strictly deterministic: sorted by filtration value, dimension,
 	// and ascending lexicographic order of vertex sequences.
@@ -277,10 +295,6 @@ struct Filtration {
 	// Max-fold filtration values upwards from start_dim (for dims > start_dim).
 	// If start_dim >= cur_dim, does nothing.
 	void propagate_filt_values_up(const Index start_dim) noexcept;
-
-	// Min-fold filtration values downwards from start_dim (for dims in [1, start_dim - 1]).
-	// If start_dim <= 1 or cur_dim <= 1, does nothing.
-	void propagate_filt_values_down(const Index start_dim) noexcept;
 
 	[[nodiscard]]
 	static auto colours_to_vector(Colours mask) -> std::vector<Colour>;

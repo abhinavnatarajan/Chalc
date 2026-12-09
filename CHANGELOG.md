@@ -1,5 +1,96 @@
 # Changelog
 
+## 16.0.0
+
+Changes since 15.0.1.
+
+### Breaking API changes
+
+- Replace combinatorial lexicographic simplex labels on `Filtration` with dense,
+  arbitrary per-dimension IDs `0, ..., len(simplices[d]) - 1` (for vertices, the
+  ID of vertex `v` remains `v`). Higher-dimensional IDs are local insertion-order
+  indices with no semantic meaning or cross-filtration stability guarantees; match
+  simplices across filtrations by `simplex.vertices`.
+- Remove negative and non-positive in-band placeholders for `None`:
+  - `Filtration.boundary_matrix(max_dimension=None)` now raises `ValueError` if
+    `max_dimension` is negative (previously accepted `-1` as an alias for `None`).
+  - `chalc.chromatic.alpha`, `chalc.chromatic.delaunay_cech`, and
+    `chalc.chromatic.delaunay_rips` now default `max_num_threads` to `None`
+    instead of `0`, and raise `ValueError` for any non-positive integer (`<= 0`).
+- Make `max_num_threads` and the new `exact_precision` parameter **keyword-only**
+  on `chalc.chromatic.alpha`, `chalc.chromatic.delaunay_cech`, and
+  `chalc.chromatic.delaunay_rips`.
+- Default `exact_precision` to `False` on `chalc.chromatic.alpha`,
+  `chalc.chromatic.delaunay_cech`, and `chalc.chromatic.delaunay_rips`, enabling
+  hybrid double-precision with automatic exact fallback by default. Pass
+  `exact_precision=True` to evaluate all simplices directly in exact arithmetic.
+- C++ API: template `chalc::delaunay_rips`, `chalc::alpha`, `chalc::delaunay_cech`
+  (and their `*_parallel` variants) on `chalc::ArithmeticPrecision` (`EXACT`,
+  `DOUBLE`), rename `Filtration::dim_size` to `Filtration::size_in_dimension`, and
+  require C++23 in the `ConstrainedMiniball` submodule.
+
+### Added
+
+- Add `exact_precision: bool = False` (keyword-only) to `chalc.chromatic.alpha`,
+  `chalc.chromatic.delaunay_cech`, and `chalc.chromatic.delaunay_rips` for fast
+  IEEE-754 `double` computation with automatic single-simplex fallback to exact
+  `CGAL::Mpzf` / CGAL QP arithmetic whenever ill-conditioning, rank ambiguity,
+  near-degeneracy, extreme scale overflow/underflow, or monotonicity inversion is
+  detected. Both `exact_precision=False` and `exact_precision=True` guarantee a
+  valid monotonic filtration (`filtration.is_filtration() == True`) and
+  bitwise-identical results between single-threaded (`max_num_threads=1`) and
+  parallel executions.
+- Add `ComputationPrecision::DOUBLE_WITH_FALLBACK` (row-equilibrated Eigen
+  `JacobiSVD` with numerical certificates and deterministic iterative Welzl) to
+  the `ConstrainedMiniball` submodule.
+- Add `Filtration::for_each_facet` and a breadth-first single-simplex overload
+  `Filtration::propagate_filt_values_down(dim, simplex_idx)` in the C++ API.
+
+### Performance
+
+- **Arena + hash-trie `Filtration` rewrite**: Replace per-simplex heap nodes and
+  combinatorial `lex_label` hashing with contiguous per-dimension flat arenas and
+  an open-addressed `boost::unordered_flat_map` hash-trie. This removes
+  combinatorial overflow limits (supporting up to $2^{32} - 1$ vertices and
+  $2^{32} - 1$ simplices per dimension), reduces memory footprint, and improves
+  cache locality during filtration construction, lookup, and traversal.
+- **Hybrid precision (`exact_precision=False`)**: Deliver ~8×–19× end-to-end
+  speedups (and ~17×–150× filtration-phase speedups) on 2D and 3D multi-colour
+  point clouds for `delaunay_cech` and `alpha`, bringing total runtime close to
+  that of computing the Delaunay triangulation alone while maintaining
+  machine-precision accuracy and zero fallbacks on generic point clouds.
+- **Exact `alpha` optimization**: Unify exact `alpha` / `alpha_parallel` to pass
+  one representative vertex per colour to `ConstrainedMiniball` and check only
+  strictly external coface vertices, yielding a ~1.3×–1.8× speedup even when
+  `exact_precision=True`.
+- **Deterministic `boundary_matrix()`**: Order boundary matrix columns
+  deterministically by `(filtration_time, dimension, lexicographic_vertices)`
+  independent of simplex insertion order.
+
+### Fixed
+
+- Tighten `Filtration` bounds checks (`get_simplex`, `has_simplex`, duplicate
+  and negative/out-of-range vertex validation) and match simplices by canonical
+  vertex sequences in `SubfiltrationInclusion`.
+- Make `Simplex` handles store stable `(state, dim, idx)` references rather than
+  raw pointers so handles remain valid across insertions and keep underlying
+  filtration state alive.
+- Fix an ODR-use of `oneapi::tbb::task_arena::automatic` that caused undefined
+  symbol errors in unoptimized Debug builds.
+
+### Documentation and development
+
+- Update `docs/source/installation.rst` for `boost-unordered` and
+  `boost-property-map` dependencies, update `docs/source/thread_safety.rst` for
+  arena-backed `Filtration` handle lifetime and `SubfiltrationInclusion`, and
+  clarify relative-cycle docstrings on `FiltrationInclusion` and
+  `FiltrationGluing`.
+- Document determinism, filtration-validity, and exact-fallback guarantees across
+  `chalc.chromatic` docstrings and regenerated `.pyi` stubs.
+- Expand test coverage for `exact_precision=False` (determinism, cancellation at
+  large coordinate offsets, regular grids and co-spherical degeneracies, extreme
+  scales, keyword-only enforcement, and Debug-only fallback rate diagnostics).
+
 ## 15.0.1
 
 ### Fixed
