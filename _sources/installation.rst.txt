@@ -35,7 +35,7 @@ Chalc is a C++ extension module for Python and has several additional dependenci
 1. `Eigen C++ library <https://eigen.tuxfamily.org/index.php?title=Main_Page>`_ (tested with version 3.4.0).
 2. `GNU MP Library <https://gmplib.org/>`_ (tested with version 6.3.1) and the `GNU MPFR Library <https://www.mpfr.org/>`_ (tested with version 4.2.0) for exact geometric computation.
 3. `Computational Geometry Algorithms Library (CGAL) <https://www.cgal.org/>`_ library (tested with version 6.0.1).
-4. `Boost C++ libraries <https://www.boost.org/>`_ (transitive dependency through CGAL).
+4. `Boost C++ libraries <https://www.boost.org/>`_ (``boost-unordered`` and ``boost-property-map``, tested with version 1.88.0+, plus transitive Boost headers through CGAL).
 5. `Intel OneAPI Threading Building Blocks (TBB) <https://www.threadingbuildingblocks.org/>`_ (tested with version 2022.1.0).
 
 The recommended way to obtain and manage these dependencies is using vcpkg (see the build dependencies section).

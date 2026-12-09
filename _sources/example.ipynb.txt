@@ -338,7 +338,7 @@
     "Each interval in each of the modules is represented as a pairing of a birth index to a death index, or to ``None`` if the feature persists indefinitely.\n",
     "These indices refer to column indices in the boundary matrix of the underlying codomain filtration (or the mapping cylinder for gluing morphisms).\n",
     "A kernel feature has homological degree one less than its birth-column degree, while other features have the degree of their birth column.\n",
-    "For more details on the boundary matrix ordering and format, see :meth:`boundary_matrix <chalc.filtration.boundary_matrix>`."
+    "For more details on the boundary matrix ordering and format, see :meth:`boundary_matrix <chalc.filtration.Filtration.boundary_matrix>`."
    ]
   },
   {

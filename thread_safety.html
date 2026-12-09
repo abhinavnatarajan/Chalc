@@ -6,7 +6,7 @@
 <link rel="index" title="Index" href="genindex.html"><link rel="search" title="Search" href="search.html"><link rel="next" title="API Reference" href="API.html"><link rel="prev" title="Example Usage" href="example.html">
 
     <!-- Generated with Sphinx 8.2.3 and Furo 2025.12.19 -->
-        <title>Thread safety - chalc 15.0.1 documentation</title>
+        <title>Thread safety - chalc 16.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="_static/graphviz.css?v=4ae1632d" />
@@ -164,7 +164,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="index.html"><div class="brand">chalc 15.0.1 documentation</div></a>
+      <a href="index.html"><div class="brand">chalc 16.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -185,7 +185,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="index.html">
   
-  <span class="sidebar-brand-text">chalc 15.0.1 documentation</span>
+  <span class="sidebar-brand-text">chalc 16.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -314,7 +314,7 @@ iterator; do not advance the same iterator from several threads.</p>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">set_vertex_colour</span><span class="p">(</span><span class="n">label</span><span class="p">,</span> <span class="n">colour</span><span class="p">):</span>
     <span class="k">with</span> <span class="n">lock</span><span class="p">:</span>
-        <span class="n">vertex</span> <span class="o">=</span> <span class="n">filtration</span><span class="o">.</span><span class="n">simplices</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="n">label</span><span class="p">]</span>
+        <span class="n">vertex</span> <span class="o">=</span> <span class="n">filtration</span><span class="o">.</span><span class="n">get_simplex</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">label</span><span class="p">)</span>
         <span class="n">vertex</span><span class="o">.</span><span class="n">set_colour</span><span class="p">(</span><span class="n">colour</span><span class="p">)</span>
         <span class="n">filtration</span><span class="o">.</span><span class="n">propagate_colours</span><span class="p">()</span>
 
@@ -327,21 +327,27 @@ iterator; do not advance the same iterator from several threads.</p>
 cannot see the filtration between those two steps. Locking only the writer would
 leave readers unprotected. Changes to an object used by just one thread do not
 need a lock.</p>
-<p><code class="docutils literal notranslate"><span class="pre">Simplex</span></code> objects obtained from a filtration refer to its existing simplices.
-The same is true of handles obtained through <code class="docutils literal notranslate"><span class="pre">simplices</span></code> or <code class="docutils literal notranslate"><span class="pre">facets</span></code>.
-Reading or changing a simplex must follow the locking rule for its parent
-filtration, even if the handle was obtained earlier.</p>
+<p><code class="docutils literal notranslate"><span class="pre">Simplex</span></code> objects obtained from a filtration are lightweight handles referring
+to simplices in its shared internal state. The same is true of handles obtained
+through <code class="docutils literal notranslate"><span class="pre">simplices</span></code>, <code class="docutils literal notranslate"><span class="pre">get_simplex</span></code>, or <code class="docutils literal notranslate"><span class="pre">facets</span></code>. Handles remain valid when
+new simplices are added to the filtration and keep the underlying state alive
+even if other references to the <code class="docutils literal notranslate"><span class="pre">Filtration</span></code> are dropped. Because all handles
+from the same filtration still share that underlying state, reading or changing
+a simplex must follow the locking rule for its parent filtration, even if the
+handle was obtained earlier.</p>
 <p>If another thread may add simplices, hold the lock for the whole iteration.
-Adding simplices during iteration can invalidate the iterator. Copying the
+Adding simplices concurrently with iteration causes unsynchronized access to the
+underlying arenas and is unsupported (and mutating the complex during single-threaded
+iteration can skip or observe newly added simplices inconsistently). Copying the
 handles with <code class="docutils literal notranslate"><span class="pre">list(filtration)</span></code> does not copy the simplices. Copy the values
 you need while holding the lock if you want to use them independently later.</p>
 </section>
 <section id="filtration-morphisms">
 <h2>Filtration morphisms<a class="headerlink" href="#filtration-morphisms" title="Link to this heading">¶</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">SubChromaticInclusion</span></code>, <code class="docutils literal notranslate"><span class="pre">KChromaticInclusion</span></code>, <code class="docutils literal notranslate"><span class="pre">SubChromaticGluing</span></code>, and
-<code class="docutils literal notranslate"><span class="pre">KChromaticGluing</span></code> retain the filtration supplied to their constructor.
-Creating two morphisms from the same filtration does not make two independent
-filtrations.</p>
+<p><code class="docutils literal notranslate"><span class="pre">SubChromaticInclusion</span></code>, <code class="docutils literal notranslate"><span class="pre">KChromaticInclusion</span></code>, <code class="docutils literal notranslate"><span class="pre">SubChromaticGluing</span></code>,
+<code class="docutils literal notranslate"><span class="pre">KChromaticGluing</span></code>, and <code class="docutils literal notranslate"><span class="pre">SubfiltrationInclusion</span></code> retain the filtration(s)
+supplied to their constructor. Creating two morphisms from the same filtration
+does not make two independent filtrations.</p>
 <p>Concurrent <code class="docutils literal notranslate"><span class="pre">sixpack()</span></code> calls may safely share a morphism object if its parameters
 and underlying filtration stay unchanged. If either may change, use the same lock
 for changing them and for the whole <code class="docutils literal notranslate"><span class="pre">sixpack()</span></code> call. Custom subclasses must also
@@ -473,7 +479,7 @@ unsynchronized changes to shared objects safe.</p>
       
     </aside>
   </div>
-</div><script src="_static/documentation_options.js?v=2973c221"></script>
+</div><script src="_static/documentation_options.js?v=51ea01b3"></script>
     <script src="_static/doctools.js?v=9bcbadda"></script>
     <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
     <script src="_static/scripts/furo.js?v=46bd48cc"></script>

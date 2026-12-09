@@ -124,6 +124,7 @@ Module Contents
 
    Both filtrations must use the same vertex labels ``0, ..., num_vertices - 1``.
    Filtration times on the subfiltration must agree with those of the parent filtration.
+   Membership is matched by sorted vertex sequence rather than per-filtration simplex ID.
 
 
    .. py:method:: simplex_in_domain(column: tuple[list[int], int, float, list[int]]) -> bool

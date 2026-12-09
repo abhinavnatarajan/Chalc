@@ -6,7 +6,7 @@
 <link rel="index" title="Index" href="../../../genindex.html"><link rel="search" title="Search" href="../../../search.html"><link rel="next" title="chalc.morphisms.sheaf" href="sheaf/index.html"><link rel="prev" title="chalc.filtration" href="../filtration/index.html">
 
     <!-- Generated with Sphinx 8.2.3 and Furo 2025.12.19 -->
-        <title>chalc.morphisms - chalc 15.0.1 documentation</title>
+        <title>chalc.morphisms - chalc 16.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/graphviz.css?v=4ae1632d" />
@@ -164,7 +164,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">chalc 15.0.1 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">chalc 16.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -185,7 +185,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">chalc 15.0.1 documentation</span>
+  <span class="sidebar-brand-text">chalc 16.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -439,9 +439,9 @@ can supply its original pairings instead, in the same interval order.</p>
 <dd><p>Bases: <a class="reference internal" href="#chalc.morphisms.FiltrationMorphism" title="chalc.morphisms.FiltrationMorphism"><code class="xref py py-obj docutils literal notranslate"><span class="pre">FiltrationMorphism</span></code></a>, <a class="reference external" href="https://docs.python.org/3/library/abc.html#abc.ABC" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">abc.ABC</span></code></a></p>
 <div class="graphviz"><img src="../../../_images/inheritance-18b8e9856fbcbbbdcfc88a20bda4266e45a87ca1.png" alt="Inheritance diagram of chalc.morphisms.FiltrationGluing" usemap="#inheritancedbd06b5a13" class="inheritance graphviz" /></div>
 <map id="inheritancedbd06b5a13" name="inheritancedbd06b5a13">
-<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,31"/>
-<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationGluing" target="_top" title="Represents the gluing map of a disjoint union of subfiltrations." alt="" coords="319,5,441,31"/>
-<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,271,56"/>
+<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,33"/>
+<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationGluing" target="_top" title="Represents the gluing map of a disjoint union of subfiltrations." alt="" coords="318,5,439,33"/>
+<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,270,58"/>
 </map><p>Represents the gluing map of a disjoint union of subfiltrations.</p>
 <p>This is an abstract class. To specify a gluing map, use one
 of its concrete subclasses or create your own. To implement
@@ -457,8 +457,9 @@ of int64 indices. These indices identify simplices in either the domain or codom
 by their index in the corresponding boundary matrix. Representative cycles for the kernel
 and domain are arrays of domain indices, while cycle representatives for the image, codomain
 and cokernel are codomain simplices. The representative cycle for each interval in the relative
-module is given as a pair of chains <code class="docutils literal notranslate"><span class="pre">(a,</span> <span class="pre">b)</span></code> where <code class="docutils literal notranslate"><span class="pre">da=</span> <span class="pre">0</span></code> and <code class="docutils literal notranslate"><span class="pre">f(a)</span> <span class="pre">=</span> <span class="pre">db</span></code> (here <code class="docutils literal notranslate"><span class="pre">f</span></code> is
-the gluing map). The indices for <code class="docutils literal notranslate"><span class="pre">a</span></code> and <code class="docutils literal notranslate"><span class="pre">b</span></code> are domain and codomain indices respectively.</p>
+module is given as a pair of chains <code class="docutils literal notranslate"><span class="pre">(a,</span> <span class="pre">b)</span></code> where <code class="docutils literal notranslate"><span class="pre">a</span></code> is a domain cycle (<code class="docutils literal notranslate"><span class="pre">da=0</span></code>),
+<code class="docutils literal notranslate"><span class="pre">b</span></code> is a chain in the codomain, and <code class="docutils literal notranslate"><span class="pre">f(a)=db</span></code> (here <code class="docutils literal notranslate"><span class="pre">f</span></code> is the gluing map).
+The indices for <code class="docutils literal notranslate"><span class="pre">a</span></code> and <code class="docutils literal notranslate"><span class="pre">b</span></code> are domain and codomain indices respectively.</p>
 <p>The sixpack returned by this class contains a <code class="docutils literal notranslate"><span class="pre">metadata</span></code> dictionary with the
 following keys:</p>
 <ol class="arabic simple">
@@ -561,9 +562,9 @@ representative cycle. This is not necessarily true for the kernel.</p>
 <dd><p>Bases: <a class="reference internal" href="#chalc.morphisms.FiltrationMorphism" title="chalc.morphisms.FiltrationMorphism"><code class="xref py py-obj docutils literal notranslate"><span class="pre">FiltrationMorphism</span></code></a>, <a class="reference external" href="https://docs.python.org/3/library/abc.html#abc.ABC" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">abc.ABC</span></code></a></p>
 <div class="graphviz"><img src="../../../_images/inheritance-05b64dab1020077c7f670d188becbe547b933ce9.png" alt="Inheritance diagram of chalc.morphisms.FiltrationInclusion" usemap="#inheritance9b78398548" class="inheritance graphviz" /></div>
 <map id="inheritance9b78398548" name="inheritance9b78398548">
-<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,31"/>
-<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationInclusion" target="_top" title="Abstract inclusion of a filtered subcomplex." alt="" coords="319,5,457,31"/>
-<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,271,56"/>
+<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,33"/>
+<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationInclusion" target="_top" title="Abstract inclusion of a filtered subcomplex." alt="" coords="318,5,455,33"/>
+<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,270,58"/>
 </map><p>Abstract inclusion of a filtered subcomplex.</p>
 <p>This class constructs the inclusion of an arbitrary subfiltration
 of a chromatic filtration.</p>
@@ -576,7 +577,7 @@ of int64 indices; each index identifies a simplex by its codomain boundary colum
 Representative cycles for the kernel, domain, and image are sums of simplices in the domain,
 while cycle representatives for the codomain and cokernel are sums of codomain simplices.
 The representative cycle for each interval in the relative module is given as a pair of
-chains <code class="docutils literal notranslate"><span class="pre">(a,</span> <span class="pre">b)</span></code> where <code class="docutils literal notranslate"><span class="pre">a=db</span></code>.</p>
+chains <code class="docutils literal notranslate"><span class="pre">(a,</span> <span class="pre">b)</span></code> where <code class="docutils literal notranslate"><span class="pre">a</span></code> is in the domain, <code class="docutils literal notranslate"><span class="pre">b</span></code> is in the codomain, and <code class="docutils literal notranslate"><span class="pre">a=db</span></code>.</p>
 <div class="admonition seealso">
 <p class="admonition-title">See also</p>
 <p><a class="reference internal" href="#chalc.morphisms.SubChromaticInclusion" title="chalc.morphisms.SubChromaticInclusion"><code class="xref py py-class docutils literal notranslate"><span class="pre">SubChromaticInclusion</span></code></a>, <a class="reference internal" href="#chalc.morphisms.KChromaticInclusion" title="chalc.morphisms.KChromaticInclusion"><code class="xref py py-class docutils literal notranslate"><span class="pre">KChromaticInclusion</span></code></a>.</p>
@@ -654,8 +655,8 @@ representative cycle. This is not necessarily true for the kernel.</p>
 <dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/library/abc.html#abc.ABC" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">abc.ABC</span></code></a></p>
 <div class="graphviz"><img src="../../../_images/inheritance-6f9f4bc436170d36e6745895fb645695344f20a6.png" alt="Inheritance diagram of chalc.morphisms.FiltrationMorphism" usemap="#inheritance55f753e4a8" class="inheritance graphviz" /></div>
 <map id="inheritance55f753e4a8" name="inheritance55f753e4a8">
-<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,31"/>
-<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,5,271,31"/>
+<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,33"/>
+<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,5,270,33"/>
 </map><p>Abstract map between filtered simplicial complexes.</p>
 <p>The map is a combinatorial proxy for the spatial relationships between
 points in the filtration of different colours.
@@ -738,10 +739,10 @@ representative cycle. This is not necessarily true for the kernel.</p>
 <dd><p>Bases: <a class="reference internal" href="#chalc.morphisms.FiltrationGluing" title="chalc.morphisms.FiltrationGluing"><code class="xref py py-obj docutils literal notranslate"><span class="pre">FiltrationGluing</span></code></a></p>
 <div class="graphviz"><img src="../../../_images/inheritance-8962d3cdc1a18b6eb4200cfcb6b6d4281189b16c.png" alt="Inheritance diagram of chalc.morphisms.KChromaticGluing" usemap="#inheritancec5a1879638" class="inheritance graphviz" /></div>
 <map id="inheritancec5a1879638" name="inheritancec5a1879638">
-<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,31"/>
-<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationGluing" target="_top" title="Represents the gluing map of a disjoint union of subfiltrations." alt="" coords="319,5,441,31"/>
-<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,271,56"/>
-<area shape="rect" id="node4" href="#chalc.morphisms.KChromaticGluing" target="_top" title="Corresponds to gluing all subfiltrations spanned by :math:`k` colours." alt="" coords="489,5,628,31"/>
+<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,33"/>
+<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationGluing" target="_top" title="Represents the gluing map of a disjoint union of subfiltrations." alt="" coords="318,5,439,33"/>
+<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,270,58"/>
+<area shape="rect" id="node4" href="#chalc.morphisms.KChromaticGluing" target="_top" title="Corresponds to gluing all subfiltrations spanned by :math:`k` colours." alt="" coords="487,5,625,33"/>
 </map><p>Corresponds to gluing all subfiltrations spanned by <span class="math notranslate nohighlight">\(k\)</span> colours.</p>
 <p>This represents a special case of <a class="reference internal" href="#chalc.morphisms.SubChromaticGluing" title="chalc.morphisms.SubChromaticGluing"><code class="xref py py-class docutils literal notranslate"><span class="pre">SubChromaticGluing</span></code></a>.
 Using the notation from <a class="reference internal" href="#chalc.morphisms.SubChromaticGluing" title="chalc.morphisms.SubChromaticGluing"><code class="xref py py-class docutils literal notranslate"><span class="pre">SubChromaticGluing</span></code></a>, this class
@@ -791,10 +792,10 @@ the mapping cylinder of the inclusion map, which is unnecessary.</p>
 <dd><p>Bases: <a class="reference internal" href="#chalc.morphisms.FiltrationInclusion" title="chalc.morphisms.FiltrationInclusion"><code class="xref py py-obj docutils literal notranslate"><span class="pre">FiltrationInclusion</span></code></a></p>
 <div class="graphviz"><img src="../../../_images/inheritance-1a3c2eac0f924f982fffd6b9f98e26cb5361f963.png" alt="Inheritance diagram of chalc.morphisms.KChromaticInclusion" usemap="#inheritance3d57c95de7" class="inheritance graphviz" /></div>
 <map id="inheritance3d57c95de7" name="inheritance3d57c95de7">
-<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,31"/>
-<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationInclusion" target="_top" title="Abstract inclusion of a filtered subcomplex." alt="" coords="319,5,457,31"/>
-<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,271,56"/>
-<area shape="rect" id="node4" href="#chalc.morphisms.KChromaticInclusion" target="_top" title="Inclusion of the simplices having at most :math:`k` colours." alt="" coords="505,5,660,31"/>
+<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,33"/>
+<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationInclusion" target="_top" title="Abstract inclusion of a filtered subcomplex." alt="" coords="318,5,455,33"/>
+<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,270,58"/>
+<area shape="rect" id="node4" href="#chalc.morphisms.KChromaticInclusion" target="_top" title="Inclusion of the simplices having at most :math:`k` colours." alt="" coords="503,5,657,33"/>
 </map><p>Inclusion of the simplices having at most <span class="math notranslate nohighlight">\(k\)</span> colours.</p>
 <p>The <span class="math notranslate nohighlight">\(k\)</span>-chromatic subfiltration is spanned by
 simplices having at most <span class="math notranslate nohighlight">\(k\)</span> colours. This represents
@@ -1114,10 +1115,10 @@ not serialized; consumers may store it separately in the same file or group.</p>
 <dd><p>Bases: <a class="reference internal" href="#chalc.morphisms.FiltrationGluing" title="chalc.morphisms.FiltrationGluing"><code class="xref py py-obj docutils literal notranslate"><span class="pre">FiltrationGluing</span></code></a></p>
 <div class="graphviz"><img src="../../../_images/inheritance-6649e9eb94195ce28231f6dc15fdca435b58fce8.png" alt="Inheritance diagram of chalc.morphisms.SubChromaticGluing" usemap="#inheritance6bd51a2074" class="inheritance graphviz" /></div>
 <map id="inheritance6bd51a2074" name="inheritance6bd51a2074">
-<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,31"/>
-<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationGluing" target="_top" title="Represents the gluing map of a disjoint union of subfiltrations." alt="" coords="319,5,441,31"/>
-<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,271,56"/>
-<area shape="rect" id="node4" href="#chalc.morphisms.SubChromaticGluing" target="_top" title="Represents a gluing map in a chromatic filtration." alt="" coords="489,5,644,31"/>
+<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,33"/>
+<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationGluing" target="_top" title="Represents the gluing map of a disjoint union of subfiltrations." alt="" coords="318,5,439,33"/>
+<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,270,58"/>
+<area shape="rect" id="node4" href="#chalc.morphisms.SubChromaticGluing" target="_top" title="Represents a gluing map in a chromatic filtration." alt="" coords="487,5,641,33"/>
 </map><p>Represents a gluing map in a chromatic filtration.</p>
 <p>Let <span class="math notranslate nohighlight">\(\{0, \ldots, s\}\)</span> be a set of colours, let <span class="math notranslate nohighlight">\(\Delta^s\)</span> be the
 <a class="reference external" href="https://en.wikipedia.org/wikie/Abstract_simplicial_complex">abstract simplicial complex</a>
@@ -1230,10 +1231,10 @@ same result as <a class="reference internal" href="#chalc.morphisms.SubChromatic
 <dd><p>Bases: <a class="reference internal" href="#chalc.morphisms.FiltrationInclusion" title="chalc.morphisms.FiltrationInclusion"><code class="xref py py-obj docutils literal notranslate"><span class="pre">FiltrationInclusion</span></code></a>, <a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Sized" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">collections.abc.Sized</span></code></a></p>
 <div class="graphviz"><img src="../../../_images/inheritance-7c49baf2f945d1502cf42e2bb504870f4cd0ea9f.png" alt="Inheritance diagram of chalc.morphisms.SubChromaticInclusion" usemap="#inheritanced98de98529" class="inheritance graphviz" /></div>
 <map id="inheritanced98de98529" name="inheritanced98de98529">
-<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,31"/>
-<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationInclusion" target="_top" title="Abstract inclusion of a filtered subcomplex." alt="" coords="319,5,457,31"/>
-<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,271,56"/>
-<area shape="rect" id="node5" href="#chalc.morphisms.SubChromaticInclusion" target="_top" title="Inclusion of a subfiltration spanned by any combination(s) of colours." alt="" coords="505,31,676,56"/>
+<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,33"/>
+<area shape="rect" id="node2" href="#chalc.morphisms.FiltrationInclusion" target="_top" title="Abstract inclusion of a filtered subcomplex." alt="" coords="318,5,455,33"/>
+<area shape="rect" id="node3" href="#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,270,58"/>
+<area shape="rect" id="node5" href="#chalc.morphisms.SubChromaticInclusion" target="_top" title="Inclusion of a subfiltration spanned by any combination(s) of colours." alt="" coords="503,32,673,60"/>
 </map><p>Inclusion of a subfiltration spanned by any combination(s) of colours.</p>
 <p>Let <span class="math notranslate nohighlight">\(\{0, \ldots, s\}\)</span> be a set of colours, let <span class="math notranslate nohighlight">\(\Delta^s\)</span> be the
 <a class="reference external" href="https://en.wikipedia.org/wikie/Abstract_simplicial_complex">abstract simplicial complex</a>
@@ -1451,7 +1452,7 @@ This column has the same format as the columns returned by
       
     </aside>
   </div>
-</div><script src="../../../_static/documentation_options.js?v=2973c221"></script>
+</div><script src="../../../_static/documentation_options.js?v=51ea01b3"></script>
     <script src="../../../_static/doctools.js?v=9bcbadda"></script>
     <script src="../../../_static/sphinx_highlight.js?v=dc90522c"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

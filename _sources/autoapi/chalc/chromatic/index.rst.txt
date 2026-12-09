@@ -23,31 +23,46 @@ Functions
 Module Contents
 ---------------
 
-.. py:function:: alpha(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], max_num_threads: SupportsInt | SupportsIndex = 0) -> chalc.filtration.Filtration
-                 alpha(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], max_num_threads: SupportsInt | SupportsIndex = 0) -> chalc.filtration.Filtration
+.. py:function:: alpha(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
+                 alpha(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
 
    Compute the chromatic alpha filtration of a coloured point cloud.
 
    :param points: Numpy matrix whose columns are points in the point cloud.
    :param colours: List or numpy array of integers describing the colours of the points.
-   :param max_num_threads: Hint for maximum number of parallel threads to use.
-                           If non-positive, the number of threads to use is automatically determined
+   :param max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
+                           If ``None``, the number of threads to use is automatically determined
                            by the threading library (Intel OneAPI TBB). Note that this may be less
                            than the number of available CPU cores depending on the number of points
                            and the system load.
+   :param exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+                           (fast double precision with automatic exact-precision fallback). When ``False``
+                           (default), the filtration value for each simplex is computed in IEEE-754
+                           ``double`` using SVD with automatic single-simplex fallback to exact arithmetic
+                           whenever ill-conditioning, near-degeneracy, or an ambiguous empty-stack predicate
+                           is detected. When ``True``, constrained miniballs and empty-stack predicates are
+                           evaluated directly in exact arithmetic (``CGAL::Mpzf`` and CGAL's exact QP solver).
 
    :returns: The chromatic alpha filtration.
 
    :raises ValueError: If any value in ``colours`` is
        >= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-       or if the length of ``colours`` does not match the number of points.
-   :raises RuntimeError: If the dimension of the point cloud + the number of colours is too large
-       for computations to run without overflowing.
+       if the length of ``colours`` does not match the number of points,
+       or if ``max_num_threads`` is non-positive.
+   :raises RuntimeError: If the number of points, simplices per dimension, or stratified dimension
+       exceeds internal integer capacity.
 
    .. rubric:: Notes
 
    :func:`chalc.chromatic.delaunay_cech` has the same 6-pack of persistent homology, and often
    has slightly better performance.
+
+   Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+   - The returned complex is always a valid monotonic filtration
+     (``filtration.is_filtration() == True``).
+   - Single-threaded (``max_num_threads=1``) and parallel executions produce
+     bitwise-identical filtration values and canonical boundary matrices.
 
    .. seealso:: :func:`delaunay_rips`, :func:`delaunay_cech`
 
@@ -64,32 +79,39 @@ Module Contents
    :raises ValueError: If any value in ``colours`` is
        >= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
        or if the length of ``colours`` does not match the number of points.
-   :raises RuntimeError: If the dimension of the point cloud + the number of colours is too large
-       for computations to run without overflowing.
+   :raises RuntimeError: If the number of points, simplices per dimension, or stratified dimension
+       exceeds internal integer capacity.
 
    :returns: The Delaunay triangulation.
 
 
-.. py:function:: delaunay_cech(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], max_num_threads: SupportsInt | SupportsIndex = 0) -> chalc.filtration.Filtration
-                 delaunay_cech(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], max_num_threads: SupportsInt | SupportsIndex = 0) -> chalc.filtration.Filtration
+.. py:function:: delaunay_cech(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
+                 delaunay_cech(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
 
    Compute the chromatic Delaunay--Čech filtration of a coloured point cloud.
 
    :param points: Numpy matrix whose columns are points in the point cloud.
    :param colours: List or numpy array of integers describing the colours of the points.
-   :param max_num_threads: Hint for maximum number of parallel threads to use.
-                           If non-positive, the number of threads to use is automatically determined
+   :param max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
+                           If ``None``, the number of threads to use is automatically determined
                            by the threading library (Intel OneAPI TBB). Note that this may be less
                            than the number of available CPU cores depending on the number of points
                            and the system load.
+   :param exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+                           (fast double precision with automatic exact-precision fallback). When ``False``
+                           (default), minimum enclosing balls are computed in IEEE-754 ``double`` using
+                           SVD with automatic exact fallback on ill-conditioned, near-degenerate, or
+                           monotonicity-inverting simplices. When ``True``, minimum enclosing balls are
+                           computed directly in exact arithmetic (``CGAL::Mpzf`` and CGAL's exact QP solver).
 
    :returns: The chromatic Delaunay--Čech filtration.
 
    :raises ValueError: If any value in ``colours`` is
        >= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-       or if the length of ``colours`` does not match the number of points.
-   :raises RuntimeError: If the dimension of the point cloud + the number of colours is too large
-       for computations to run without overflowing.
+       if the length of ``colours`` does not match the number of points,
+       or if ``max_num_threads`` is non-positive.
+   :raises RuntimeError: If the number of points, simplices per dimension, or stratified dimension
+       exceeds internal integer capacity.
 
    .. rubric:: Notes
 
@@ -98,29 +120,43 @@ Module Contents
    but with Čech filtration times. Despite the different filtration values,
    it has the same persistent homology as the chromatic alpha filtration.
 
+   Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+   - The returned complex is always a valid monotonic filtration
+     (``filtration.is_filtration() == True``).
+   - Single-threaded (``max_num_threads=1``) and parallel executions produce
+     bitwise-identical filtration values and canonical boundary matrices.
+
    .. seealso:: :func:`alpha`, :func:`delaunay_rips`
 
 
-.. py:function:: delaunay_rips(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], max_num_threads: SupportsInt | SupportsIndex = 0) -> chalc.filtration.Filtration
-                 delaunay_rips(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], max_num_threads: SupportsInt | SupportsIndex = 0) -> chalc.filtration.Filtration
+.. py:function:: delaunay_rips(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
+                 delaunay_rips(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
 
    Compute the chromatic Delaunay--Rips filtration of a coloured point cloud.
 
    :param points: Numpy matrix whose columns are points in the point cloud.
    :param colours: List or numpy array of integers describing the colours of the points.
-   :param max_num_threads: Hint for maximum number of parallel threads to use.
-                           If non-positive, the number of threads to use is automatically determined
+   :param max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
+                           If ``None``, the number of threads to use is automatically determined
                            by the threading library (Intel OneAPI TBB). Note that this may be less
                            than the number of available CPU cores depending on the number of points
                            and the system load.
+   :param exact_precision: Keyword-only flag selecting exact arithmetic vs. a hybrid approach
+                           (double precision with automatic exact-precision fallback). When ``False`` (default),
+                           edge lengths are computed in IEEE-754 ``double`` with automatic exact fallback on
+                           extreme coordinate scales that overflow or underflow. When ``True``, edge lengths
+                           are computed directly in exact rational arithmetic (``CGAL::Quotient<CGAL::Mpzf>``)
+                           before rounding to ``float``.
 
    :returns: The chromatic Delaunay--Rips filtration.
 
    :raises ValueError: If any value in ``colours`` is
        >= :attr:`MaxColoursChromatic <chalc.chromatic.MaxColoursChromatic>` or < 0,
-       or if the length of ``colours`` does not match the number of points.
-   :raises RuntimeError: If the dimension of the point cloud + the number of colours is too large
-       for computations to run without overflowing.
+       if the length of ``colours`` does not match the number of points,
+       or if ``max_num_threads`` is non-positive.
+   :raises RuntimeError: If the number of points, simplices per dimension, or stratified dimension
+       exceeds internal integer capacity.
 
    .. rubric:: Notes
 
@@ -132,6 +168,13 @@ Module Contents
    With this convention, the chromatic Delaunay--Rips filtration
    and chromatic alpha filtration have the same persistence diagrams
    in degree zero.
+
+   Guarantees (for both ``exact_precision=True`` and ``exact_precision=False``):
+
+   - The returned complex is always a valid monotonic filtration
+     (``filtration.is_filtration() == True``).
+   - Single-threaded (``max_num_threads=1``) and parallel executions produce
+     bitwise-identical filtration values and canonical boundary matrices.
 
    .. seealso:: :func:`alpha`, :func:`delaunay_cech`
 

@@ -6,7 +6,7 @@
 <link rel="index" title="Index" href="../../../../genindex.html"><link rel="search" title="Search" href="../../../../search.html"><link rel="next" title="chalc.morphisms.types" href="../types/index.html"><link rel="prev" title="chalc.morphisms" href="../index.html">
 
     <!-- Generated with Sphinx 8.2.3 and Furo 2025.12.19 -->
-        <title>chalc.morphisms.sheaf - chalc 15.0.1 documentation</title>
+        <title>chalc.morphisms.sheaf - chalc 16.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../../_static/graphviz.css?v=4ae1632d" />
@@ -164,7 +164,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../../index.html"><div class="brand">chalc 15.0.1 documentation</div></a>
+      <a href="../../../../index.html"><div class="brand">chalc 16.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -185,7 +185,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../../index.html">
   
-  <span class="sidebar-brand-text">chalc 15.0.1 documentation</span>
+  <span class="sidebar-brand-text">chalc 16.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -377,13 +377,14 @@ Nonzero coefficients preserve homological degree and, for source interval
 <dd><p>Bases: <a class="reference internal" href="../index.html#chalc.morphisms.FiltrationInclusion" title="chalc.morphisms.FiltrationInclusion"><code class="xref py py-obj docutils literal notranslate"><span class="pre">chalc.morphisms.FiltrationInclusion</span></code></a></p>
 <div class="graphviz"><img src="../../../../_images/inheritance-330e17a1ebd7403bd5b1a16c3fbe4b8203a5e054.png" alt="Inheritance diagram of chalc.morphisms.sheaf.SubfiltrationInclusion" usemap="#inheritancefdfcbc62d9" class="inheritance graphviz" /></div>
 <map id="inheritancefdfcbc62d9" name="inheritancefdfcbc62d9">
-<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,31"/>
-<area shape="rect" id="node2" href="../index.html#chalc.morphisms.FiltrationInclusion" target="_top" title="Abstract inclusion of a filtered subcomplex." alt="" coords="319,5,457,31"/>
-<area shape="rect" id="node3" href="../index.html#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,271,56"/>
-<area shape="rect" id="node4" href="#chalc.morphisms.sheaf.SubfiltrationInclusion" target="_top" title="Inclusion of a subfiltration with the same vertex set as its parent." alt="" coords="505,5,664,31"/>
+<area shape="rect" id="node1" href="https://docs.python.org/3/library/abc.html#abc.ABC" target="_top" title="Helper class that provides a standard way to create an ABC using" alt="" coords="5,5,77,33"/>
+<area shape="rect" id="node2" href="../index.html#chalc.morphisms.FiltrationInclusion" target="_top" title="Abstract inclusion of a filtered subcomplex." alt="" coords="318,5,455,33"/>
+<area shape="rect" id="node3" href="../index.html#chalc.morphisms.FiltrationMorphism" target="_top" title="Abstract map between filtered simplicial complexes." alt="" coords="125,31,270,58"/>
+<area shape="rect" id="node4" href="#chalc.morphisms.sheaf.SubfiltrationInclusion" target="_top" title="Inclusion of a subfiltration with the same vertex set as its parent." alt="" coords="503,5,661,33"/>
 </map><p>Inclusion of a subfiltration with the same vertex set as its parent.</p>
 <p>Both filtrations must use the same vertex labels <code class="docutils literal notranslate"><span class="pre">0,</span> <span class="pre">...,</span> <span class="pre">num_vertices</span> <span class="pre">-</span> <span class="pre">1</span></code>.
-Filtration times on the subfiltration must agree with those of the parent filtration.</p>
+Filtration times on the subfiltration must agree with those of the parent filtration.
+Membership is matched by sorted vertex sequence rather than per-filtration simplex ID.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="chalc.morphisms.sheaf.SubfiltrationInclusion.simplex_in_domain">
 <span class="sig-name descname"><span class="pre">simplex_in_domain</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">column</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span></span><a class="headerlink" href="#chalc.morphisms.sheaf.SubfiltrationInclusion.simplex_in_domain" title="Link to this definition">¶</a></dt>
@@ -489,7 +490,7 @@ This column has the same format as the columns returned by
       
     </aside>
   </div>
-</div><script src="../../../../_static/documentation_options.js?v=2973c221"></script>
+</div><script src="../../../../_static/documentation_options.js?v=51ea01b3"></script>
     <script src="../../../../_static/doctools.js?v=9bcbadda"></script>
     <script src="../../../../_static/sphinx_highlight.js?v=dc90522c"></script>
     <script src="../../../../_static/scripts/furo.js?v=46bd48cc"></script>

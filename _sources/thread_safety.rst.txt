@@ -65,7 +65,7 @@ If the filtration may change, protect both readers and writers with one lock:
 
     def set_vertex_colour(label, colour):
         with lock:
-            vertex = filtration.simplices[0][label]
+            vertex = filtration.get_simplex(0, label)
             vertex.set_colour(colour)
             filtration.propagate_colours()
 
@@ -78,23 +78,29 @@ cannot see the filtration between those two steps. Locking only the writer would
 leave readers unprotected. Changes to an object used by just one thread do not
 need a lock.
 
-``Simplex`` objects obtained from a filtration refer to its existing simplices.
-The same is true of handles obtained through ``simplices`` or ``facets``.
-Reading or changing a simplex must follow the locking rule for its parent
-filtration, even if the handle was obtained earlier.
+``Simplex`` objects obtained from a filtration are lightweight handles referring
+to simplices in its shared internal state. The same is true of handles obtained
+through ``simplices``, ``get_simplex``, or ``facets``. Handles remain valid when
+new simplices are added to the filtration and keep the underlying state alive
+even if other references to the ``Filtration`` are dropped. Because all handles
+from the same filtration still share that underlying state, reading or changing
+a simplex must follow the locking rule for its parent filtration, even if the
+handle was obtained earlier.
 
 If another thread may add simplices, hold the lock for the whole iteration.
-Adding simplices during iteration can invalidate the iterator. Copying the
+Adding simplices concurrently with iteration causes unsynchronized access to the
+underlying arenas and is unsupported (and mutating the complex during single-threaded
+iteration can skip or observe newly added simplices inconsistently). Copying the
 handles with ``list(filtration)`` does not copy the simplices. Copy the values
 you need while holding the lock if you want to use them independently later.
 
 Filtration morphisms
 --------------------
 
-``SubChromaticInclusion``, ``KChromaticInclusion``, ``SubChromaticGluing``, and
-``KChromaticGluing`` retain the filtration supplied to their constructor.
-Creating two morphisms from the same filtration does not make two independent
-filtrations.
+``SubChromaticInclusion``, ``KChromaticInclusion``, ``SubChromaticGluing``,
+``KChromaticGluing``, and ``SubfiltrationInclusion`` retain the filtration(s)
+supplied to their constructor. Creating two morphisms from the same filtration
+does not make two independent filtrations.
 
 Concurrent ``sixpack()`` calls may safely share a morphism object if its parameters
 and underlying filtration stay unchanged. If either may change, use the same lock
