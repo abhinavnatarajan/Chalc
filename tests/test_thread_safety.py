@@ -66,7 +66,7 @@ def test_import_keeps_gil_disabled() -> None:
 
 def _points(seed: int) -> tuple[np.ndarray, np.ndarray]:
 	rng = np.random.default_rng(seed)
-	return rng.random((2, 24)), np.arange(24, dtype=np.uint16) % 2
+	return rng.random((2, 24)), np.arange(24, dtype=np.uint8) % 2
 
 
 def _geometry(
@@ -176,6 +176,20 @@ def _filtration_snapshot(filtration: ch.filtration.Filtration) -> tuple[object, 
 		filtration.boundary_matrix(),
 		filtration.skeleton(1).boundary_matrix(),
 		tuple(tuple(sorted(simplices)) for simplices in filtration.simplices),
+		tuple(filtration.size_in_dimension(d) for d in range(filtration.max_dimension + 2)),
+		tuple(
+			tuple(
+				(
+					simplex.dimension,
+					simplex.label,
+					tuple(simplex.vertices),
+					simplex.filtration_value,
+					tuple(simplex.colours),
+				)
+				for simplex in filtration.simplices_in_dimension(d)
+			)
+			for d in range(filtration.max_dimension + 2)
+		),
 		sorted(
 			(
 				simplex.dimension,

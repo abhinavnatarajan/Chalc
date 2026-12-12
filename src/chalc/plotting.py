@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 	from matplotlib.artist import Artist
 	from matplotlib.axes import Axes
 	from matplotlib.figure import Figure
+	from matplotlib.lines import Line2D
+	from matplotlib.patches import Polygon
 
 	from chalc.filtration import Filtration, Simplex
 	from chalc.morphisms import (
@@ -296,8 +298,7 @@ def draw_filtration(
 		msg = "points must have shape (2, filtration.num_vertices)."
 		raise ValueError(msg)
 
-	simplex_handles = filtration.simplices
-	all_colours = sorted({vertex.colours[0] for vertex in simplex_handles[0].values()})
+	all_colours = sorted({vertex.colours[0] for vertex in filtration.simplices_in_dimension(0)})
 	colours_map = {colour: index for index, colour in enumerate(all_colours)}
 
 	if isinstance(plot_colours, str):
@@ -310,15 +311,14 @@ def draw_filtration(
 	vertices_to_plot = []
 	style: dict[str, Any]
 	matrix = filtration.boundary_matrix()
-	selected = _get_subfiltration_indices(
-		matrix, simplex_handles, select, include_faces=include_faces
-	)
+	selected = _get_subfiltration_indices(matrix, filtration, select, include_faces=include_faces)
 
 	for index, (boundary, label, _, colours) in enumerate(matrix):
 		dimension = len(boundary) - 1 if boundary else 0
-		simplex = simplex_handles[dimension][label]
 		if dimension > 2 or (index not in selected):  # noqa: PLR2004
 			continue
+
+		simplex = filtration.get_simplex(dimension, label)
 
 		vertices = simplex.vertices
 		monochromatic = len(colours) == 1
@@ -366,6 +366,45 @@ def draw_filtration(
 	return ax1
 
 
+def _resolve_plot_colours(
+	plot_colours: str | np.ndarray | None,
+	num_colours: int,
+) -> np.ndarray:
+	if isinstance(plot_colours, str):
+		return plt.get_cmap(plot_colours)(np.arange(num_colours))
+	if plot_colours is None:
+		return np.array(plt.rcParams["axes.prop_cycle"].by_key()["color"])
+	return plot_colours
+
+
+def _create_animation_artists(
+	filtration: Filtration,
+	ax: Axes,
+	*,
+	plot_colours: np.ndarray,
+	colours_map: dict[int, int],
+	edges_kwargs: dict,
+	faces_kwargs: dict,
+) -> tuple[list[tuple[Simplex, Line2D]], list[tuple[Simplex, Polygon]]]:
+	edge_artists: list[tuple[Simplex, Line2D]] = []
+	for edge in filtration.simplices_in_dimension(1):
+		mono = len(edge.colours) == 1
+		colour = plot_colours[colours_map[edge.colours[0]]] if mono else "black"
+		alpha = 0.5 if mono else 0.3
+		line = ax.plot([], [], color=colour, alpha=alpha, **edges_kwargs)[0]
+		edge_artists.append((edge, line))
+
+	triangle_artists: list[tuple[Simplex, Polygon]] = []
+	for triangle in filtration.simplices_in_dimension(2):
+		colour = (
+			plot_colours[colours_map[triangle.colours[0]]] if len(triangle.colours) == 1 else "grey"
+		)
+		patch = ax.fill([], [], edgecolor=None, facecolor=colour, **faces_kwargs)[0]
+		triangle_artists.append((triangle, patch))
+
+	return edge_artists, triangle_artists
+
+
 def animate_filtration(
 	filtration: Filtration,
 	points: np.ndarray[tuple[Literal[2], int], np.dtype[np.floating]],
@@ -411,21 +450,11 @@ def animate_filtration(
 	ax: Axes
 	fig, ax = plt.subplots()
 
-	all_colours = {vertex.colours[0] for vertex in filtration.simplices[0].values()}
-	colours_map = {old: new for new, old in enumerate(sorted(all_colours))}
+	vertex_colours = [vertex.colours[0] for vertex in filtration.simplices_in_dimension(0)]
+	colours_map = {old: new for new, old in enumerate(sorted(set(vertex_colours)))}
 
-	if isinstance(plot_colours, str):
-		num_colours = filtration.dimension - 1
-		colour_indices = np.arange(num_colours)
-		plot_colours = plt.get_cmap(plot_colours)(colour_indices)
-	if plot_colours is None:
-		plot_colours = np.array(plt.rcParams["axes.prop_cycle"].by_key()["color"])
-
-	vertex_plot_colours = [
-		plot_colours[colours_map[filtration.simplices[0][i].colours[0]]]
-		for i in range(filtration.num_vertices)
-	]
-
+	resolved_colours = _resolve_plot_colours(plot_colours, filtration.dimension - 1)
+	vertex_plot_colours = [resolved_colours[colours_map[colour]] for colour in vertex_colours]
 	vertices_kwargs = {"s": 10, **vertices_kwargs}
 	ax.scatter(
 		points[0, :],
@@ -434,52 +463,30 @@ def animate_filtration(
 		**vertices_kwargs,
 	)
 
-	edges_kwargs = {"linewidth": 1, **edges_kwargs}
-	lines = {}
-	for idx, edge in filtration.simplices[1].items():
-		if len(edge.colours) == 1:
-			colour = plot_colours[colours_map[edge.colours[0]]]
-			alpha = 0.5
-		else:
-			colour = "black"
-			alpha = 0.3
-		lines[idx] = ax.plot(
-			[],
-			[],
-			color=colour,
-			alpha=alpha,
-			**edges_kwargs,
-		)[0]
-
-	faces_kwargs = {"alpha": 0.2, **faces_kwargs}
-	patches = {}
-	for idx, triangle in filtration.simplices[2].items():
-		colour = (
-			plot_colours[colours_map[triangle.colours[0]]] if len(triangle.colours) == 1 else "grey"
-		)
-		patches[idx] = ax.fill(
-			[],
-			[],
-			edgecolor=None,
-			facecolor=colour,
-			**faces_kwargs,
-		)[0]
+	edge_artists, triangle_artists = _create_animation_artists(
+		filtration,
+		ax,
+		plot_colours=resolved_colours,
+		colours_map=colours_map,
+		edges_kwargs={"linewidth": 1, **edges_kwargs},
+		faces_kwargs={"alpha": 0.2, **faces_kwargs},
+	)
 
 	ax.set_aspect("equal")
 	ax.set_xlabel("Time = " + f"{0.0:.4f}")
 
 	def update(time: float) -> list[Artist]:
 		modified_artists: list[Artist] = []
-		for idx, edge in filtration.simplices[1].items():
+		for edge, line in edge_artists:
 			if edge.filtration_value <= time:
-				lines[idx].set_xdata(points[0, edge.vertices])
-				lines[idx].set_ydata(points[1, edge.vertices])
-				modified_artists.append(lines[idx])
+				line.set_xdata(points[0, edge.vertices])
+				line.set_ydata(points[1, edge.vertices])
+				modified_artists.append(line)
 
-		for idx, triangle in filtration.simplices[2].items():
+		for triangle, patch in triangle_artists:
 			if triangle.filtration_value <= time:
-				patches[idx].set_xy(points[:, triangle.vertices].T)
-				modified_artists.append(patches[idx])
+				patch.set_xy(points[:, triangle.vertices].T)
+				modified_artists.append(patch)
 
 		ax.set_xlabel(f"Time = {time:.4f}")
 		return modified_artists
@@ -506,7 +513,7 @@ def _get_truncation(births: _1DArrayFloat, deaths: _1DArrayFloat) -> float:
 
 def _get_subfiltration_indices(
 	boundary_matrix: list[tuple[list[int], int, float, list[int]]],
-	simplex_handles: list[dict[int, Simplex]],
+	filtration: Filtration,
 	select: Callable[[Simplex, int], bool] | None = None,
 	*,
 	include_faces: bool = True,
@@ -514,8 +521,9 @@ def _get_subfiltration_indices(
 	selected = set()
 	for index, (boundary, label, _, _) in enumerate(boundary_matrix):
 		dimension = len(boundary) - 1 if boundary else 0
-		simplex = simplex_handles[dimension][label]
-		if dimension > 2 or (select is not None and not select(simplex, index)):  # noqa: PLR2004
+		if dimension > 2 or (  # noqa: PLR2004
+			select is not None and not select(filtration.get_simplex(dimension, label), index)
+		):
 			continue
 		selected.add(index)
 	if include_faces:

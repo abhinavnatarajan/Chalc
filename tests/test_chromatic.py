@@ -293,7 +293,7 @@ def test_non_positive_max_num_threads_raises(method: str, bad_threads: int) -> N
 def test_keyword_only_parameters(method: str) -> None:
 	"""max_num_threads and exact_precision must be passed as keyword arguments."""
 	fn = getattr(ch.chromatic, method)
-	colours_arr = np.array(colours, dtype=np.uint16)
+	colours_arr = np.array(colours, dtype=np.uint8)
 	with pytest.raises(TypeError):
 		fn(points, list(colours), 1)
 	with pytest.raises(TypeError):
@@ -461,53 +461,6 @@ def test_delaunay_rips_double_extreme_scales() -> None:
 		assert math.isclose(edge.filtration_value, expected_len, rel_tol=1e-12)
 
 
-@pytest.mark.skipif(
-	not hasattr(ch.chromatic, "_last_fallback_stats"),
-	reason="Fallback diagnostics are compiled in Debug builds only.",
-)
-def test_fallback_diagnostics_debug() -> None:
-	"""Verify fast-path dominance on generic clouds and fallback activation on degeneracies."""
-	last_stats = ch.chromatic._last_fallback_stats  # noqa: SLF001
-
-	# Generic 2D and 3D random multi-colour clouds should stay almost entirely on the fast path.
-	rng = np.random.default_rng(random_seed + 7)
-	pts_rand = rng.uniform(size=(3, 120))
-	cols_rand = rng.integers(0, 3, size=120).tolist()
-
-	ch.chromatic.delaunay_rips(pts_rand, cols_rand, max_num_threads=1, exact_precision=False)
-	total, fallbacks = last_stats()
-	assert total > 0
-	assert fallbacks == 0
-
-	for method in ["delaunay_cech", "alpha"]:
-		for threads in [1, None]:
-			getattr(ch.chromatic, method)(
-				pts_rand, cols_rand, max_num_threads=threads, exact_precision=False
-			)
-			total, fallbacks = last_stats()
-			assert total > 0
-			assert fallbacks / total < 0.05, (
-				f"{method} (threads={threads}) fallback rate too high: {fallbacks}/{total}"
-			)
-
-	# Regular 4x4 grid has exact co-circular squares and right triangles; fallback must trigger.
-	xs, ys = np.meshgrid(np.arange(4, dtype=float), np.arange(4, dtype=float))
-	grid_2d = np.vstack([xs.ravel(), ys.ravel()])
-	cols_2d = [(i + j) % 2 for i in range(4) for j in range(4)]
-	for method in ["delaunay_cech", "alpha"]:
-		getattr(ch.chromatic, method)(grid_2d, cols_2d, max_num_threads=1, exact_precision=False)
-		total, fallbacks = last_stats()
-		assert total > 0
-		assert fallbacks > 0, f"{method} should trigger exact fallback on a regular grid."
-
-	# Extreme scale (1e200) must trigger edge fallback in delaunay_rips.
-	pts_huge = np.array([[0.0, 1.0, 0.3], [0.0, 0.2, 1.1]]) * 1e200
-	ch.chromatic.delaunay_rips(pts_huge, [0, 1, 0], max_num_threads=1, exact_precision=False)
-	total, fallbacks = last_stats()
-	assert total > 0
-	assert fallbacks > 0
-
-
 @pytest.mark.gudhi
 @pytest.mark.parametrize("exact_precision", [True, False])
 def test_alpha_delcech_homotopy_equivalent(
@@ -539,3 +492,34 @@ def test_alpha_delcech_homotopy_equivalent(
 				for d in range(dgms_delcech.max_nonempty_degree() + 1)
 			]
 			assert math.isclose(max(dists), 0, abs_tol=1e-6)
+
+
+@pytest.mark.parametrize("method", ["delaunay", "alpha", "delaunay_cech", "delaunay_rips"])
+@pytest.mark.parametrize(
+	"bad_colours",
+	[
+		[0, 16, 0, 1],
+		[0, 20, 1, 0],
+		np.array([0, 16, 0, 1], dtype=np.uint8),
+		np.array([0, 20, 1, 0], dtype=np.int64),
+	],
+)
+def test_invalid_colour_label_raises(method: str, bad_colours: list[int] | np.ndarray) -> None:
+	"""Raw colour labels >= MaxColoursChromatic must raise ValueError across all builders."""
+	fn = getattr(ch.chromatic, method)
+	kwargs = {"parallel": False} if method == "delaunay" else {}
+	with pytest.raises(ValueError, match="16"):
+		fn(points, bad_colours, **kwargs)
+
+
+@pytest.mark.parametrize("method", ["delaunay", "alpha", "delaunay_cech", "delaunay_rips"])
+def test_uint8_colour_array_accepted(method: str) -> None:
+	"""All chromatic builders accept contiguous and strided uint8 NumPy colour arrays."""
+	fn = getattr(ch.chromatic, method)
+	cols_u8 = np.array(colours, dtype=np.uint8)
+	expected = _canonical_boundary_matrix(fn(points, list(colours)))
+	assert _canonical_boundary_matrix(fn(points, cols_u8)) == expected
+	strided_u8 = np.array(
+		[colours[0], 99, colours[1], 99, colours[2], 99, colours[3], 99], dtype=np.uint8
+	)[::2]
+	assert _canonical_boundary_matrix(fn(points, strided_u8)) == expected

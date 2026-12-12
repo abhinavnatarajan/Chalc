@@ -27,7 +27,7 @@ Each worker can create and change its own inputs and filtration without a lock:
     def analyse(seed):
         rng = np.random.default_rng(seed)
         points = rng.random((2, 100))
-        colours = rng.integers(0, 2, size=100, dtype=np.uint16)
+        colours = rng.integers(0, 2, size=100, dtype=np.uint8)
         filtration = ch.chromatic.alpha(points, colours, max_num_threads=1)
         return filtration.boundary_matrix()
 
@@ -79,13 +79,14 @@ leave readers unprotected. Changes to an object used by just one thread do not
 need a lock.
 
 ``Simplex`` objects obtained from a filtration are lightweight handles referring
-to simplices in its shared internal state. The same is true of handles obtained
-through ``simplices``, ``get_simplex``, or ``facets``. Handles remain valid when
-new simplices are added to the filtration and keep the underlying state alive
-even if other references to the ``Filtration`` are dropped. Because all handles
-from the same filtration still share that underlying state, reading or changing
-a simplex must follow the locking rule for its parent filtration, even if the
-handle was obtained earlier.
+to simplices in its parent filtration. The same is true of handles obtained
+through ``simplices``, ``simplices_in_dimension``, ``get_simplex``, or ``facets``.
+Handles hold an owning reference to their parent ``Filtration``, so they remain
+valid when new simplices are added to the filtration and keep the parent
+filtration alive even if other references to it are dropped. Because all handles
+from the same filtration still refer to that underlying ``Filtration`` instance,
+reading or changing a simplex must follow the locking rule for its parent
+filtration, even if the handle was obtained earlier.
 
 If another thread may add simplices, hold the lock for the whole iteration.
 Adding simplices concurrently with iteration causes unsynchronized access to the

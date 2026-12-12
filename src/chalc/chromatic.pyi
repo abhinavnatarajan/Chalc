@@ -14,7 +14,7 @@ __all__: list[str] = ["MaxColoursChromatic", "alpha", "delaunay", "delaunay_cech
 @typing.overload
 def alpha(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
-	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
+	colours: typing.Annotated[numpy.typing.NDArray[numpy.uint8], "[m, 1]"],
 	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	exact_precision: bool = False,
@@ -77,7 +77,7 @@ def alpha(
 @typing.overload
 def delaunay(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
-	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
+	colours: typing.Annotated[numpy.typing.NDArray[numpy.uint8], "[m, 1]"],
 	parallel: bool = True,
 ) -> chalc.filtration.Filtration: ...
 @typing.overload
@@ -110,7 +110,7 @@ def delaunay(
 @typing.overload
 def delaunay_cech(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
-	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
+	colours: typing.Annotated[numpy.typing.NDArray[numpy.uint8], "[m, 1]"],
 	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	exact_precision: bool = False,
@@ -174,7 +174,7 @@ def delaunay_cech(
 @typing.overload
 def delaunay_rips(
 	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
-	colours: typing.Annotated[numpy.typing.ArrayLike, numpy.uint16, "[m, 1]"],
+	colours: typing.Annotated[numpy.typing.NDArray[numpy.uint8], "[m, 1]"],
 	*,
 	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	exact_precision: bool = False,

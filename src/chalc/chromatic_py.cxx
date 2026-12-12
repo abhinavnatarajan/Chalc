@@ -4,6 +4,7 @@
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <span>
 
 PYBIND11_MODULE(chromatic, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::alpha;
@@ -16,29 +17,21 @@ PYBIND11_MODULE(chromatic, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::delaunay_rips;
 	using chalc::delaunay_rips_parallel;
 	using chalc::MAX_NUM_COLOURS;
-	using std::tuple;
+	using std::span;
 	using std::vector;
 	namespace py = pybind11;
 
 	m.doc() = "Module containing geometry routines to compute chromatic Delaunay filtrations.";
 	m.attr("MaxColoursChromatic") = py::int_(MAX_NUM_COLOURS);
-#ifndef NDEBUG
-	m.def(
-		"_last_fallback_stats",
-		[]() -> tuple<size_t, size_t> {
-			const auto stats = chalc::last_fallback_stats();
-			return {stats.total_checks, stats.exact_fallbacks};
-		},
-		"Internal debug-only diagnostic returning (total_checks, exact_fallbacks) from the most "
-		"recent exact_precision=False filtration call."
-	);
-#endif
 	m.def(
 		 "delaunay",
-		 [](const Eigen::MatrixXd&        points,
-		    const Eigen::VectorX<Colour>& colours_ndarray,
-		    bool                          parallel) -> chalc::Filtration {
-			 const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
+		 [](const Eigen::MatrixXd&                          points,
+		    const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_ndarray,
+		    bool                                            parallel) -> chalc::Filtration {
+			 const span<const Colour> colours(
+				 colours_ndarray.data(),
+				 static_cast<size_t>(colours_ndarray.size())
+			 );
 			 if (parallel) {
 				 return delaunay<CGAL::Parallel_tag>(points, colours);
 			 } else {
@@ -86,11 +79,14 @@ Returns:
 		)
 		.def(
 			"delaunay_rips",
-			[](const Eigen::MatrixXd&        points,
-			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const std::optional<int>      max_num_threads,
-			   const bool                    exact_precision) -> chalc::Filtration {
-				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
+			[](const Eigen::MatrixXd&                          points,
+			   const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_ndarray,
+			   const std::optional<int>                        max_num_threads,
+			   const bool exact_precision) -> chalc::Filtration {
+				const span<const Colour> colours(
+					colours_ndarray.data(),
+					static_cast<size_t>(colours_ndarray.size())
+				);
 				if (exact_precision) {
 					if (max_num_threads == 1) {
 						return delaunay_rips<ArithmeticPrecision::EXACT>(points, colours);
@@ -200,11 +196,14 @@ See Also:
 		)
 		.def(
 			"alpha",
-			[](const Eigen::MatrixXd&        points,
-			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const std::optional<int>      max_num_threads,
-			   const bool                    exact_precision) -> chalc::Filtration {
-				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
+			[](const Eigen::MatrixXd&                          points,
+			   const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_ndarray,
+			   const std::optional<int>                        max_num_threads,
+			   const bool exact_precision) -> chalc::Filtration {
+				const span<const Colour> colours(
+					colours_ndarray.data(),
+					static_cast<size_t>(colours_ndarray.size())
+				);
 				if (exact_precision) {
 					if (max_num_threads == 1) {
 						return alpha<ArithmeticPrecision::EXACT>(points, colours);
@@ -309,11 +308,14 @@ See Also:
 		)
 		.def(
 			"delaunay_cech",
-			[](const Eigen::MatrixXd&        points,
-			   const Eigen::VectorX<Colour>& colours_ndarray,
-			   const std::optional<int>      max_num_threads,
-			   const bool                    exact_precision) -> chalc::Filtration {
-				const vector<Colour> colours(colours_ndarray.cbegin(), colours_ndarray.cend());
+			[](const Eigen::MatrixXd&                          points,
+			   const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_ndarray,
+			   const std::optional<int>                        max_num_threads,
+			   const bool exact_precision) -> chalc::Filtration {
+				const span<const Colour> colours(
+					colours_ndarray.data(),
+					static_cast<size_t>(colours_ndarray.size())
+				);
 				if (exact_precision) {
 					if (max_num_threads == 1) {
 						return delaunay_cech<ArithmeticPrecision::EXACT>(points, colours);

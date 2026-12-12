@@ -199,3 +199,46 @@ def test_propagate_down_from_zero_and_boundary_matrix_time_order() -> None:
 		for facets, label, _, _ in bm_default
 	]
 	assert verts_order.index((0, 1, 2)) < verts_order.index((2, 3))
+
+
+def test_size_and_simplices_in_dimension() -> None:
+	"""Verify size_in_dimension and simplices_in_dimension counts, order, errors, and lifetime."""
+	filtration = ch.filtration.complete_complex(5, 2)
+	filtration.simplices[0][0].set_colour(1)
+	filtration.propagate_colours()
+
+	for d in range(filtration.max_dimension + 2):
+		assert filtration.size_in_dimension(d) == (
+			len(filtration.simplices[d]) if d <= filtration.max_dimension else 0
+		)
+		iter_handles = list(filtration.simplices_in_dimension(d))
+		dict_handles = (
+			list(filtration.simplices[d].values()) if d <= filtration.max_dimension else []
+		)
+		assert len(iter_handles) == filtration.size_in_dimension(d)
+		assert [(s.dimension, s.label, s.vertices, s.colours) for s in iter_handles] == [
+			(s.dimension, s.label, s.vertices, s.colours) for s in dict_handles
+		]
+
+	# Dimensions above current dimension (even within max_dimension) yield empty iterators.
+	sparse = ch.filtration.Filtration(4, 3)
+	sparse.add_simplex([0, 1], 1.0)
+	assert sparse.dimension == 1
+	assert sparse.size_in_dimension(2) == 0
+	assert sparse.size_in_dimension(4) == 0
+	assert list(sparse.simplices_in_dimension(2)) == []
+	assert list(sparse.simplices_in_dimension(5)) == []
+
+	with pytest.raises(ValueError, match="non-negative"):
+		filtration.size_in_dimension(-1)
+	with pytest.raises(ValueError, match="non-negative"):
+		filtration.simplices_in_dimension(-1)
+
+	# Iterator and yielded handles keep the parent Filtration alive after del filtration.
+	it = sparse.simplices_in_dimension(1)
+	del sparse
+	edges = list(it)
+	assert len(edges) == 1
+	assert edges[0].vertices == [0, 1]
+	assert edges[0].filtration_value == 1.0
+	assert len(edges[0].facets) == 2

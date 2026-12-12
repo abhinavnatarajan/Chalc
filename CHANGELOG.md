@@ -1,5 +1,100 @@
 # Changelog
 
+## 17.0.0
+
+Changes since 16.0.0.
+
+### Breaking API changes
+
+- Narrow `chalc::Colour` from `uint16_t` to `uint8_t` (the simplex colour
+  bitmask `chalc::Colours` remains `uint16_t`, with `MaxColoursChromatic = 16`).
+  NumPy colour arrays passed to `chalc.chromatic.delaunay`, `alpha`,
+  `delaunay_cech`, and `delaunay_rips` now bind zero-copy to
+  `NDArray[np.uint8]` via `Eigen::Ref<const Eigen::VectorX<Colour>>`.
+- Validate raw colour labels before canonicalisation across all chromatic
+  builders (`delaunay`, `alpha`, `delaunay_cech`, `delaunay_rips`), raising
+  `ValueError` if any label is outside `[0, MaxColoursChromatic)`.
+- C++ API:
+  - Change colour array parameters on `chalc::delaunay`, `alpha`,
+    `delaunay_cech`, `delaunay_rips` (and their `*_parallel` variants) from
+    `const std::vector<Colour>&` to `std::span<const Colour>`.
+  - Remove `const` qualification from mutable handle-returning `Filtration`
+    methods (`simplices_begin`, `simplices_end`, `get_simplex`,
+    `simplex_unchecked`), eliminating internal `const_cast`s.
+  - Make C++ `Filtration::Simplex` and `Filtration::SimplicesIterator`
+    lightweight non-owning handles (valid while the parent `Filtration` remains
+    alive and unmoved; Python `Simplex` handles and iterators continue to keep
+    the parent `Filtration` alive via an owning Python reference).
+  - Remove the Debug-only fallback diagnostic API (`FallbackStats`,
+    `last_fallback_stats()`, and Python `chalc.chromatic._last_fallback_stats`).
+
+### Added
+
+- Expose `Filtration.size_in_dimension(dim)` and lazy
+  `Filtration.simplices_in_dimension(dim)` (`Iterator[Simplex]`) in Python so
+  callers can inspect or iterate over a single dimension without materialising
+  `Filtration.simplices`.
+- Add C++ helpers `Filtration::reserve_dim`,
+  `Filtration::for_each_cofacet_vertex`,
+  `Filtration::find_simplex_sorted_unchecked`,
+  `Filtration::add_simplex_sorted_unchecked`, and dimension-range
+  `simplices_begin(start_dim, end_dim)` / `simplices_end(end_dim)`.
+
+### Performance
+
+- **SoA `Filtration` layout & removal of `shared_ptr<State>`**: Inline
+  filtration storage directly into `Filtration` (eliminating atomic
+  `shared_ptr` refcount overhead on every handle and iterator), convert
+  `SingleDimStorage` from AoS to SoA (`filt_values`, `colours`, `trie_links`,
+  `first_cofacet`, `facet_idxs`, `cofacet_pool`, `trie_map`), and pack
+  `ext_vertex` into `CofacetNode` alignment padding at zero extra memory cost.
+- **Faster `complete_complex` and Python bindings**: Rewrite
+  `Filtration::complete_complex(n, k)` bottom-up dimension-by-dimension with
+  overflow-checked binomial counts, pre-reserved arenas/cofacet pools, and
+  lexicographic subset stepping; use `<bit>` operations (`std::popcount`,
+  `std::countr_zero`) in `colours_to_vector`; use stack buffers for Python
+  vertex-sequence validation/lookups; and switch `chalc.plotting` and
+  `chalc.morphisms` from `filtration.simplices` materialisation to
+  `simplices_in_dimension` and `get_simplex`.
+- **Static CGAL dimensions & pre-insertion colouring in `delaunay`**: Dispatch
+  CGAL `Delaunay_triangulation` on static `CGAL::Dimension_tag<1..5>` (falling
+  back to `Dynamic_dimension_tag` above 5), set vertex colours prior to
+  full-cell insertion (eliminating `propagate_colours()`), reserve
+  per-dimension storage, and insert via `add_simplex_sorted_unchecked`.
+- **Helly's theorem & task-group parallelism in `delaunay_cech`**: Solve
+  minimum enclosing balls only up to `min(delX.dimension(), ambient_dim)` and
+  propagate higher-dimensional filtration values upwards via Helly's theorem;
+  dispatch dimensions `1 .. solve_max_dim` concurrently in a single
+  `oneapi::tbb::task_group` inside `delaunay_cech_parallel`.
+- **Chromatic `alpha` fast paths & workspace reuse**: Reuse per-worker
+  `AlphaWorkspace<Dim>` scratch buffers specialised for `Dim = 2, 3, Dynamic`,
+  add a closed-form midpoint fast path for edges (`p == 1`) in
+  `alpha_simplex_double`, iterate active colours via bitmask `countr_zero`,
+  traverse external coface vertices directly via `for_each_cofacet_vertex`, and
+  skip TBB `task_arena` creation below small-input thresholds.
+- **`ConstrainedMiniball` submodule (`cb85e69`)**: Add closed-form rank-1 and
+  well-conditioned rank-2 fast paths in `solve_min_norm_double` and
+  `solve_intermediate_exact`, and pass `points`, `A`, and `b` by value with
+  move semantics.
+
+### Fixed
+
+- Fix a latent branch issue in `alpha_simplex_double` so `has_ambiguous` is
+  checked via `else if` after `certainly_non_empty`.
+- Fix `check_and_recompute_inverted_cech_simplex` to cap recomputed values
+  against cofacets only when `p < solve_max_dim`, avoiding comparison against
+  unpopulated higher-dimensional slots before Helly propagation.
+
+### Documentation and development
+
+- Update `docs/source/thread_safety.rst` and regenerate `.pyi` stubs
+  (`src/chalc/chromatic.pyi`, `src/chalc/filtration.pyi`) for `np.uint8` colour
+  arrays, `size_in_dimension`, `simplices_in_dimension`, and Python handle
+  lifetime.
+- Expand tests for invalid raw colour labels (`>= 16`), contiguous and strided
+  `np.uint8` colour arrays, `size_in_dimension`, and `simplices_in_dimension`
+  (including concurrent free-threaded reads).
+
 ## 16.0.0
 
 Changes since 15.0.1.

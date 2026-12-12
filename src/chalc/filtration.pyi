@@ -13,7 +13,7 @@ class Filtration:
 	Class representing a filtered simplicial complex.
 
 	Simplices are grouped by dimension and assigned dense per-dimension IDs
-	``0, ..., len(simplices[d]) - 1``. For vertices (``d == 0``), the ID of vertex
+	``0, ..., size_in_dimension(d) - 1``. For vertices (``d == 0``), the ID of vertex
 	``v`` is always ``v``. For higher dimensions (``d >= 1``), IDs are arbitrary
 	insertion-order indices local to this filtration instance and carry no semantic
 	meaning or cross-filtration stability guarantees.
@@ -226,6 +226,34 @@ class Filtration:
 			start_dim : Dimension from which to start propagating (exclusive).
 			upwards : If true then values are propagated upwards, downwards otherwise. Defaults to true.
 		"""
+	def simplices_in_dimension(
+		self, dim: typing.SupportsInt | typing.SupportsIndex
+	) -> collections.abc.Iterator[Simplex]:
+		"""
+		Iterate over handles to all simplices of dimension ``dim``.
+
+		Iteration follows the arbitrary internal insertion order within dimension ``dim``
+		and carries no guarantees. Dimensions with no simplices yield an empty iterator.
+		Adding simplices during iteration results in undefined behaviour.
+
+		Args:
+			dim : Dimension of the simplices to iterate over.
+
+		Raises:
+			ValueError: If ``dim < 0``.
+		"""
+	def size_in_dimension(self, dim: typing.SupportsInt | typing.SupportsIndex) -> int:
+		"""
+		Return the number of simplices of dimension ``dim``.
+
+		Dimensions ``> max_dimension`` return ``0``.
+
+		Args:
+			dim : Dimension of the simplices to count.
+
+		Raises:
+			ValueError: If ``dim < 0``.
+		"""
 	def skeleton(self, k: typing.SupportsInt | typing.SupportsIndex) -> Filtration:
 		"""
 		Get a copy of the :math:`k`-skeleton of the filtration.
@@ -265,24 +293,26 @@ class Filtration:
 		to the :math:`k`-simplices in the complex.
 
 		For ``k == 0``, the key of vertex ``v`` is ``v``. For ``k >= 1``, keys are
-		arbitrary dense indices ``0, ..., len(simplices[k]) - 1`` local to this
+		arbitrary dense indices ``0, ..., size_in_dimension(k) - 1`` local to this
 		filtration instance; they carry no semantic meaning and have no stability
 		guarantees across filtrations or insertion orders. To compare simplices
 		across filtrations, match by ``simplex.vertices``.
 
 		Note:
 			Accessing this property materialises a fresh Python ``list[dict]`` of all
-			simplices. In tight loops, prefer :meth:`get_simplex`, :meth:`has_simplex`,
-			or ``vertices in filtration``.
+			simplices across all dimensions. In tight loops or when inspecting a single
+			dimension, prefer :meth:`simplices_in_dimension`, :meth:`size_in_dimension`,
+			:meth:`get_simplex`, :meth:`has_simplex`, or ``vertices in filtration``.
 		"""
 
 class Simplex:
 	"""
 	Lightweight handle referencing a simplex in a filtered simplicial complex.
 
-	Handles remain valid if new simplices are added to the parent filtration or if
-	other Python references to the parent filtration are dropped. Equality (``==``)
-	and hashing compare handle identity within the same parent filtration instance.
+	Handles hold an owning reference to the parent ``Filtration``, so they remain
+	valid if new simplices are added to the parent filtration or if other Python
+	references to the parent filtration are dropped. Equality (``==``) and hashing
+	compare handle identity within the same parent filtration instance.
 	"""
 	def __eq__(self, arg0: typing.Any) -> typing.Any: ...
 	def __hash__(self) -> int: ...

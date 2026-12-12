@@ -321,7 +321,9 @@ class SubChromaticInclusion(FiltrationInclusion, Sized):
 			)
 
 		# Check that the colours in tau are valid.
-		all_colours = frozenset(vertex.colours[0] for vertex in filtration.simplices[0].values())
+		all_colours = frozenset(
+			vertex.colours[0] for vertex in filtration.simplices_in_dimension(0)
+		)
 		if not all(face.issubset(all_colours) for face in self._tau):
 			err = "Specified colours in tau are not valid."
 			raise ValueError(err)
@@ -392,7 +394,9 @@ class KChromaticInclusion(FiltrationInclusion):
 		self.k = k
 		super().__init__(filtration)
 		# Check that the colours in tau are valid.
-		all_colours = frozenset(vertex.colours[0] for vertex in filtration.simplices[0].values())
+		all_colours = frozenset(
+			vertex.colours[0] for vertex in filtration.simplices_in_dimension(0)
+		)
 		if k > len(all_colours):
 			errmsg = f"Filtration has {len(all_colours)} colours but k={k} was specified."
 			logging.getLogger().warning(errmsg)
@@ -694,7 +698,9 @@ class SubChromaticGluing(FiltrationGluing):
 			tuple(frozenset(frozenset(maximal_face) for maximal_face in tau_i)) for tau_i in tau
 		)
 		# Check if all the colours are valid
-		all_colours = frozenset(vertex.colours[0] for vertex in filtration.simplices[0].values())
+		all_colours = frozenset(
+			vertex.colours[0] for vertex in filtration.simplices_in_dimension(0)
+		)
 		if not all(face.issubset(all_colours) for tau_i in self._tau for face in tau_i):
 			err = "Specified colours in tau are not valid."
 			raise ValueError(err)
@@ -756,7 +762,9 @@ class KChromaticGluing(FiltrationGluing):
 		self.k = k
 
 		# Warning if k is too large.
-		all_colours = frozenset(vertex.colours[0] for vertex in filtration.simplices[0].values())
+		all_colours = frozenset(
+			vertex.colours[0] for vertex in filtration.simplices_in_dimension(0)
+		)
 		if k > len(all_colours):
 			errmsg = f"Filtration has {len(all_colours)} colours but k={k} was specified."
 			logging.getLogger().warning(errmsg)

@@ -12,9 +12,7 @@
 #include <Eigen/src/Core/Matrix.h>
 #include <algorithm>
 #include <array>
-#ifndef NDEBUG
-	#include <atomic>
-#endif
+#include <bit>
 #include <boost/property_map/property_map.hpp>
 #include <cassert>
 #include <cmath>
@@ -22,6 +20,7 @@
 #include <oneapi/tbb.h>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -29,6 +28,7 @@
 namespace {
 using chalc::ArithmeticPrecision;
 using chalc::Colour;
+using chalc::Colours;
 using chalc::Filtration;
 using chalc::Index;
 using chalc::MAX_NUM_COLOURS;
@@ -55,40 +55,28 @@ using oneapi::tbb::blocked_range;
 using oneapi::tbb::enumerable_thread_specific;
 using oneapi::tbb::parallel_for;
 using oneapi::tbb::task_arena;
+using oneapi::tbb::task_group;
 constexpr int automatic = oneapi::tbb::task_arena::automatic;
 using constraints       = task_arena::constraints;
 
 using std::array;
+using std::countr_zero;
 using std::domain_error;
 using std::max;
 using std::min;
 using std::numeric_limits;
 using std::ranges::any_of;
-using std::ranges::binary_search;
 using std::ranges::iota;
+using std::ranges::sort;
 using std::runtime_error;
+using std::span;
 using std::tie;
 using std::to_string;
 using std::tuple;
-using std::unordered_map;
 using std::vector;
 
-// Typedefs for the CGAL Delaunay triangulation.
-using Kernel                     = CGAL::Epick_d<CGAL::Dynamic_dimension_tag>;
-using TriangulationDataStructure = CGAL::Triangulation_data_structure<
-	Kernel::Dimension,
-	CGAL::Triangulation_vertex<Kernel, Index>,
-	CGAL::Triangulation_full_cell<Kernel>>;
-using DelaunayTriangulation = CGAL::Delaunay_triangulation<Kernel, TriangulationDataStructure>;
-using Point                 = Kernel::Point_d;
-
-// Typedefs for spatial sorting the points before the triangulation.
-using PointVectorPropertyMap = boost::iterator_property_map<
-	vector<Point>::const_iterator,
-	boost::typed_identity_property_map<Index>,
-	const Point,
-	const Point&>;
-using SpatialSortingTraits = CGAL::Spatial_sort_traits_adapter_d<Kernel, PointVectorPropertyMap>;
+constexpr size_t PARALLEL_SIMPLEX_THRESHOLD = 1000;
+constexpr Index  PARALLEL_EDGE_THRESHOLD    = 10000;
 
 // Wrapper that constructs TypeConverter<SolutionExactType, double> (and its internal GMP mpq_t
 // buffers) lazily on first fallback. When a DOUBLE-precision call triggers zero exact fallbacks,
@@ -109,73 +97,38 @@ class LazyExactToDouble {
 	}
 };
 
-#ifndef NDEBUG
-struct AtomicFallbackCounters {
-	std::atomic<size_t> total_checks{0};
-	std::atomic<size_t> exact_fallbacks{0};
-};
-
-auto fallback_counters() noexcept -> AtomicFallbackCounters& {
-	static AtomicFallbackCounters counters;
-	return counters;
-}
-
-struct LocalFallbackCounter {
-	size_t total_checks    = 0;
-	size_t exact_fallbacks = 0;
-};
-
-void record_fallback_stats(const size_t total_checks, const size_t exact_fallbacks) noexcept {
-	auto& counters = fallback_counters();
-	counters.total_checks.store(total_checks, std::memory_order_relaxed);
-	counters.exact_fallbacks.store(exact_fallbacks, std::memory_order_relaxed);
-}
-#endif
-
-// Convert a matrix of coordinate column vectors to a vector of CGAL points.
-auto matrix_columns_to_points_vec(const MatrixXd& x_arr) -> vector<Point> {
-	vector<Point> points;
-	points.reserve(static_cast<size_t>(x_arr.cols()));
-	for (const auto& column: x_arr.colwise()) {
-		points.emplace_back(column.cbegin(), column.cend());
-	}
-	return points;
-}
-
-// Make a vector contiguous and start at zero.
+// Make a vector contiguous and start at zero (caller guarantees values < MAX_NUM_COLOURS).
 // Returns new vector and number of distinct elements.
-auto canonicalise(const vector<Colour>& vec) -> tuple<vector<Colour>, size_t> {
+auto canonicalise(const span<const Colour> vec) -> tuple<vector<Colour>, size_t> {
 	vector<Colour> new_vec;
 	new_vec.reserve(vec.size());
-	unordered_map<Colour, Colour> m;
-	Colour                        next_colour = 0;
+	array<Colour, MAX_NUM_COLOURS> remap{};
+	remap.fill(MAX_NUM_COLOURS);
+	Colour next_colour = 0;
 	for (const Colour c: vec) {
-		const auto [it, inserted] = m.try_emplace(c, next_colour);
-		if (inserted) {
-			++next_colour;
+		if (remap[c] == MAX_NUM_COLOURS) {
+			remap[c] = next_colour++;
 		}
-		new_vec.push_back(it->second);
+		new_vec.push_back(remap[c]);
 	}
-	return {std::move(new_vec), m.size()};
+	return {std::move(new_vec), static_cast<size_t>(next_colour)};
 }
 
 // Stratify a coloured point set.
 // Points are provided as columns of a matrix or matrix expression.
-// Colours are provided as a vector.
-auto chromatic_lift(const MatrixXd& points, const vector<Colour>& colours) -> MatrixXd {
-	// Make sure colours are contiguous and start at zero.
-	auto&& [new_colours, num_colours] = canonicalise(colours);
-	// Check that the number of colours is valid.
-	if (any_of(new_colours, [](const Colour colour) -> bool {
+// Colours are provided as a span of integer colour labels in [0, MAX_NUM_COLOURS - 1].
+auto chromatic_lift(const MatrixXd& points, const span<const Colour> colours) -> MatrixXd {
+	if (any_of(colours, [](const Colour colour) -> bool {
 			return colour >= MAX_NUM_COLOURS;
 		})) {
 		throw domain_error(
-			"Too many colours; at most " + to_string(MAX_NUM_COLOURS - 1) +
-			" colours are supported."
+			"Colour labels must be in [0, " + to_string(MAX_NUM_COLOURS - 1) + "]; at most " +
+			to_string(MAX_NUM_COLOURS) + " colours are supported."
 		);
 	}
-	const Eigen::Index dim        = points.rows();
-	const Eigen::Index extra_rows = static_cast<Eigen::Index>(num_colours) - 1;
+	auto&& [new_colours, num_colours] = canonicalise(colours);
+	const Eigen::Index dim            = points.rows();
+	const Eigen::Index extra_rows     = static_cast<Eigen::Index>(num_colours) - 1;
 	MatrixXd           result(dim + extra_rows, points.cols());
 	result.topRows(dim) = points;
 	if (num_colours != 1) {
@@ -190,6 +143,89 @@ auto chromatic_lift(const MatrixXd& points, const vector<Colour>& colours) -> Ma
 	return result;
 }
 
+template <typename DimTag, typename Concurrency_tag>
+auto delaunay_impl(const MatrixXd& Y, const span<const Colour> colours) -> Filtration {
+	using Kernel                     = CGAL::Epick_d<DimTag>;
+	using TriangulationDataStructure = CGAL::Triangulation_data_structure<
+		typename Kernel::Dimension,
+		CGAL::Triangulation_vertex<Kernel, Index>,
+		CGAL::Triangulation_full_cell<Kernel>>;
+	using DelaunayTriangulation  = CGAL::Delaunay_triangulation<Kernel, TriangulationDataStructure>;
+	using Point                  = typename Kernel::Point_d;
+	using PointVectorPropertyMap = boost::iterator_property_map<
+		typename vector<Point>::const_iterator,
+		boost::typed_identity_property_map<Index>,
+		const Point,
+		const Point&>;
+	using SpatialSortingTraits =
+		CGAL::Spatial_sort_traits_adapter_d<Kernel, PointVectorPropertyMap>;
+
+	vector<Point> points;
+	points.reserve(static_cast<size_t>(Y.cols()));
+	for (const auto& column: Y.colwise()) {
+		points.emplace_back(column.cbegin(), column.cend());
+	}
+
+	// Spatial sorting for the points.
+	// This makes the insertion O(nlogn) instead of O(n^{ceil(d/2) + 1}).
+	vector<Index> indices(static_cast<size_t>(Y.cols()));
+	iota(indices, Index{0});
+	spatial_sort<Concurrency_tag>(
+		indices.begin(),
+		indices.end(),
+		SpatialSortingTraits(PointVectorPropertyMap(points.cbegin()))
+	);
+
+	// Insert the points into the Delaunay triangulation one by one
+	// and add their indexing data.
+	const auto                                       max_dim = static_cast<int>(Y.rows());
+	auto                                             delY    = DelaunayTriangulation(max_dim);
+	typename DelaunayTriangulation::Full_cell_handle hint;
+	typename DelaunayTriangulation::Vertex_handle    v;
+	for (const Index idx: indices) {
+		v         = delY.insert(points[static_cast<size_t>(idx)], hint);
+		v->data() = idx;
+		hint      = v->full_cell();
+	}
+
+	// Initialise the filtration with the actual dimension of the triangulation.
+	// This way we have the correct dimension even if there are degenerate cases.
+	int cur_dim = delY.current_dimension();
+	if (cur_dim < 0) {
+		cur_dim = 0;
+	}
+	// Safe: Y.cols() == X.cols() < INVALID_IDX and cur_dim < Y.cols().
+	const auto num_verts = static_cast<Index>(Y.cols());
+	const auto dim       = static_cast<Index>(cur_dim);
+	Filtration result(num_verts, dim);
+
+	// Set vertex colours BEFORE inserting cofaces so add_simplex_sorted_unchecked propagates the
+	// colour bitmasks upward during insertion without requiring a post-pass propagate_colours().
+	Index vertex_id = 0;
+	for (const Colour c: colours) {
+		// Safe: colours.size() == num_verts < INVALID_IDX.
+		result.set_vertex_colour(vertex_id++, c);
+	}
+	if (dim >= 1) {
+		result.reserve_dim(dim, delY.number_of_finite_full_cells());
+	}
+
+	vector<Index> max_cell_vertex_labels(static_cast<size_t>(dim) + 1);
+	for (auto cell_it = delY.finite_full_cells_begin(); cell_it != delY.finite_full_cells_end();
+	     cell_it++) {
+		// Guard against CGAL full cells with fewer vertices than maximal_dimension.
+		for (auto&& [label_it, vert_it] =
+		         tuple{max_cell_vertex_labels.begin(), cell_it->vertices_begin()};
+		     vert_it != cell_it->vertices_end() && label_it != max_cell_vertex_labels.end();
+		     label_it++, vert_it++) {
+			*label_it = (*vert_it)->data();
+		}
+		sort(max_cell_vertex_labels);
+		result.add_simplex_sorted_unchecked(max_cell_vertex_labels, 0.0, false);
+	}
+	return result;
+}
+
 // Compute half the Euclidean length of the edge (v0, v1) in IEEE-754 double precision,
 // falling back to exact Quotient<Mpzf> arithmetic (and scaled stableNorm if even the
 // squared half-length exceeds double exponent range) when squaredNorm overflows to
@@ -198,12 +234,8 @@ auto edge_half_length_double(
 	const MatrixXd&    points,
 	const Index        v0,
 	const Index        v1,
-	LazyExactToDouble& lazy_to_double,
-	bool* const        fell_back = nullptr
+	LazyExactToDouble& lazy_to_double
 ) -> double {
-	if (fell_back != nullptr) {
-		*fell_back = false;
-	}
 	const VectorXd diff =
 		points.col(static_cast<Eigen::Index>(v0)) - points.col(static_cast<Eigen::Index>(v1));
 	const double sq_norm = diff.squaredNorm();
@@ -216,9 +248,6 @@ auto edge_half_length_double(
 
 	// Extreme coordinate scale caused overflow or subnormal underflow in squaredNorm;
 	// recompute this edge using exact Quotient<Mpzf> arithmetic.
-	if (fell_back != nullptr) {
-		*fell_back = true;
-	}
 	const auto   p0_q = points.col(static_cast<Eigen::Index>(v0)).template cast<Quotient<Mpzf>>();
 	const auto   p1_q = points.col(static_cast<Eigen::Index>(v1)).template cast<Quotient<Mpzf>>();
 	const auto   one_by_four = Quotient<Mpzf>(1, 4);
@@ -265,7 +294,7 @@ auto min_cofacet_filt_value(const Filtration& delX, const Index p, const Index s
 // Check whether the p-simplex (p, simplex_id) has any (p - 1)-facet whose filtration value
 // exceeds value_at(p, simplex_id). If an inversion is found, immediately recompute (p, simplex_id)
 // in exact arithmetic (capped at the minimum value of its already-finalized (p + 1)-cofacets
-// when p < delX.dimension() so recomputation never violates monotonicity above dimension p),
+// when p < max_dim so recomputation never violates monotonicity above dimension p),
 // write the updated value into delX.value_at(p, simplex_id), and return true so the caller
 // propagates the lowered value downwards after the dimension-p loop completes.
 //
@@ -276,6 +305,7 @@ auto check_and_recompute_inverted_cech_simplex(
 	const MatrixXd&    points,
 	Filtration&        delX,
 	const Index        p,
+	const Index        max_dim,
 	const Index        simplex_id,
 	vector<Index>&     verts,
 	LazyExactToDouble& lazy_to_double
@@ -292,37 +322,27 @@ auto check_and_recompute_inverted_cech_simplex(
 	}
 	delX.vertex_idxs_into(p, simplex_id, verts);
 	Value exact_val = cech_simplex_exact(points, verts, lazy_to_double);
-	if (p < delX.dimension() && delX.has_cofacets(p, simplex_id)) {
+	if (p < max_dim && delX.has_cofacets(p, simplex_id)) {
 		exact_val = min(exact_val, min_cofacet_filt_value(delX, p, simplex_id));
 	}
 	delX.value_at(p, simplex_id) = exact_val;
 	return true;
 }
 
-// Enforce monotonicity across the Delaunay--Čech filtration in a single top-down pass
-// (dimensions p = dim down to 2) after the double-precision fill completes (single-threaded).
-//
-// For each dimension p:
-//   1. Scan every p-simplex in a single fused loop, immediately recomputing any inverted
-//      simplex in exact arithmetic and recording its index in inverted_simplices.
-//   2. After all p-simplices have been checked (while dimension p - 1 remained read-only so
-//      inversion detection is strictly independent of simplex storage order), propagate each
-//      recomputed simplex's value downwards via delX.propagate_filt_values_down(p, simplex_id).
+// Enforce monotonicity across the Delaunay--Čech filtration up to `max_dim` in a single top-down
+// pass (dimensions p = max_dim down to 2) after the double-precision fill completes.
 void enforce_cech_monotonicity(
 	const MatrixXd&    points,
 	Filtration&        delX,
+	const Index        max_dim,
 	LazyExactToDouble& lazy_to_double
-#ifndef NDEBUG
-	,
-	size_t& exact_fallbacks
-#endif
 ) {
-	if (delX.dimension() < 2) {
+	if (max_dim < 2) {
 		return;
 	}
 	vector<Index> inverted_simplices;
 	vector<Index> verts;
-	for (Index p = delX.dimension(); p >= 2; --p) {
+	for (Index p = max_dim; p >= 2; --p) {
 		inverted_simplices.clear();
 		verts.resize(static_cast<size_t>(p) + 1);
 		for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(p))) {
@@ -330,14 +350,12 @@ void enforce_cech_monotonicity(
 					points,
 					delX,
 					p,
+					max_dim,
 					simplex_id,
 					verts,
 					lazy_to_double
 				)) {
 				inverted_simplices.push_back(simplex_id);
-#ifndef NDEBUG
-				++exact_fallbacks;
-#endif
 			}
 		}
 		for (const Index simplex_id: inverted_simplices) {
@@ -347,25 +365,18 @@ void enforce_cech_monotonicity(
 }
 
 // Parallel counterpart of enforce_cech_monotonicity for delaunay_cech_parallel<DOUBLE>.
-// Parallelises both inversion detection and exact recomputation within each dimension p inside
-// the caller's TBB task_arena, then runs the non-thread-safe downward propagation sequentially
-// over the collected thread-local inverted lists. Because downward clamping applies commutative
-// min(), the resulting filtration values are bitwise-identical to enforce_cech_monotonicity.
 void enforce_cech_monotonicity_parallel(
 	const MatrixXd&                                points,
 	Filtration&                                    delX,
+	const Index                                    max_dim,
 	task_arena&                                    arena,
 	enumerable_thread_specific<LazyExactToDouble>& thread_local_to_double
-#ifndef NDEBUG
-	,
-	enumerable_thread_specific<LocalFallbackCounter>& thread_local_stats
-#endif
 ) {
-	if (delX.dimension() < 2) {
+	if (max_dim < 2) {
 		return;
 	}
 	enumerable_thread_specific<vector<Index>> thread_local_inverted;
-	for (Index p = delX.dimension(); p >= 2; --p) {
+	for (Index p = max_dim; p >= 2; --p) {
 		for (auto& local_inv: thread_local_inverted) {
 			local_inv.clear();
 		}
@@ -374,25 +385,20 @@ void enforce_cech_monotonicity_parallel(
 			parallel_for(
 				blocked_range<Index>(0, num_simplices, 2000),
 				[&](const blocked_range<Index>& r) -> void {
-					auto& lazy_to_double = thread_local_to_double.local();
-					auto& local_inv      = thread_local_inverted.local();
-#ifndef NDEBUG
-					auto& stats = thread_local_stats.local();
-#endif
+					auto&         lazy_to_double = thread_local_to_double.local();
+					auto&         local_inv      = thread_local_inverted.local();
 					vector<Index> verts(static_cast<size_t>(p) + 1);
 					for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
 						if (check_and_recompute_inverted_cech_simplex(
 								points,
 								delX,
 								p,
+								max_dim,
 								simplex_id,
 								verts,
 								lazy_to_double
 							)) {
 							local_inv.push_back(simplex_id);
-#ifndef NDEBUG
-							++stats.exact_fallbacks;
-#endif
 						}
 					}
 				}
@@ -406,75 +412,114 @@ void enforce_cech_monotonicity_parallel(
 	}
 }
 
-// Collect the strictly external coface vertices of a p-simplex partitioned by colour.
-// Each (p + 1)-cofacet contains exactly one vertex not present in the sorted vertex list
-// `verts`, and distinct cofacets contribute distinct external vertices (so the returned lists
-// contain zero duplicates).
-auto collect_external_coface_vertices(
-	const Filtration&     delX,
-	const vector<Colour>& colours,
-	const Index           p,
-	const Index           simplex_id,
-	const vector<Index>&  verts,
-	vector<Index>&        cofacet_verts
-) -> array<vector<Eigen::Index>, MAX_NUM_COLOURS> {
+// Reusable per-worker scratch buffers for chromatic alpha computation, avoiding repeated heap
+// allocations across simplices and avoiding O(MAX_NUM_COLOURS) clearing loops.
+template <int Dim> struct AlphaWorkspace {
+	vector<Index>                                verts;
+	array<vector<Eigen::Index>, MAX_NUM_COLOURS> local_verts_by_colour;
+	array<vector<Eigen::Index>, MAX_NUM_COLOURS> global_verts_by_colour;
 	array<vector<Eigen::Index>, MAX_NUM_COLOURS> ext_verts_by_colour;
+	vector<Eigen::Index>                         rep_local_verts;
+	vector<Eigen::Index>                         rep_global_verts;
+	Colours                                      active_mask{0};
+	Colours                                      ext_active_mask{0};
+	Eigen::Matrix<double, Dim, Eigen::Dynamic>   shifted_pts;
+	Eigen::Matrix<double, Eigen::Dynamic, Dim>   E_d;
+	VectorXd                                     b_d;
+
+	void reset_for_simplex(const Index dim) {
+		verts.resize(static_cast<size_t>(dim) + 1);
+		for (Colours mask = active_mask; mask != 0U;) {
+			const auto c = static_cast<size_t>(countr_zero(mask));
+			local_verts_by_colour[c].clear();
+			global_verts_by_colour[c].clear();
+			mask = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U));
+		}
+		for (Colours mask = ext_active_mask; mask != 0U;) {
+			const auto c = static_cast<size_t>(countr_zero(mask));
+			ext_verts_by_colour[c].clear();
+			mask = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U));
+		}
+		active_mask     = 0;
+		ext_active_mask = 0;
+		rep_local_verts.clear();
+		rep_global_verts.clear();
+	}
+};
+
+// Populate ws.ext_verts_by_colour with strictly external coface vertices in O(deg) using
+// CofacetNode::ext_vertex directly.
+template <int Dim>
+void collect_external_coface_vertices(
+	const Filtration&        delX,
+	const span<const Colour> colours,
+	const Index              p,
+	const Index              simplex_id,
+	AlphaWorkspace<Dim>&     ws
+) {
 	if (p < delX.dimension()) {
-		delX.for_each_cofacet(p, simplex_id, [&](const Index cofacet_id) -> void {
-			delX.vertex_idxs_into(p + 1, cofacet_id, cofacet_verts);
-			for (const Index v: cofacet_verts) {
-				if (!binary_search(verts, v)) {
-					ext_verts_by_colour.at(colours[static_cast<size_t>(v)])
-						.push_back(static_cast<Eigen::Index>(v));
-					break;
-				}
-			}
+		delX.for_each_cofacet_vertex(p, simplex_id, [&](const Index ext_vertex) -> void {
+			const Colour c = colours[static_cast<size_t>(ext_vertex)];
+			ws.ext_verts_by_colour[c].push_back(static_cast<Eigen::Index>(ext_vertex));
+			ws.ext_active_mask |= static_cast<Colours>(1U << c);
 		});
 	}
-	return ext_verts_by_colour;
+}
+
+// Populate ws.{verts, local_verts_by_colour, global_verts_by_colour, ext_verts_by_colour}
+// for simplex `(p, simplex_id)`.
+template <int Dim>
+void prepare_alpha_simplex_workspace(
+	const Filtration&        delX,
+	const span<const Colour> colours,
+	const Index              p,
+	const Index              simplex_id,
+	AlphaWorkspace<Dim>&     ws
+) {
+	ws.reset_for_simplex(p);
+	delX.vertex_idxs_into(p, simplex_id, ws.verts);
+	for (size_t local_idx = 0; local_idx < ws.verts.size(); ++local_idx) {
+		const Index  v = ws.verts[local_idx];
+		const Colour c = colours[static_cast<size_t>(v)];
+		ws.local_verts_by_colour[c].push_back(static_cast<Eigen::Index>(local_idx));
+		ws.global_verts_by_colour[c].push_back(static_cast<Eigen::Index>(v));
+		ws.active_mask |= static_cast<Colours>(1U << c);
+	}
+	collect_external_coface_vertices(delX, colours, p, simplex_id, ws);
 }
 
 // Exact single-simplex solver for chromatic alpha, shared by alpha<EXACT>, alpha_parallel<EXACT>,
 // and the single-simplex exact fallback of alpha_simplex_double.
-//
-// Template parameters PointsMpzfExpr and PointsQuotientExpr accept either pre-materialized
-// exact matrices (used by EXACT mode to avoid repeated double -> Mpzf casts across simplices)
-// or lazy Eigen cast expressions (used by DOUBLE mode fallback so zero Mpzf memory is allocated
-// unless a simplex actually triggers fallback).
-//
-// When clamp_to_cofacets is true (used in DOUBLE mode fallback), an empty-stack filtration value
-// at dimension p < delX.dimension() is clamped against min_cofacet_filt_value so that a 1-ULP
-// downward rounding on a double-computed (p + 1)-cofacet cannot violate delX.is_filtration().
-template <typename PointsMpzfExpr, typename PointsQuotientExpr>
+template <typename PointsMpzfExpr, typename PointsQuotientExpr, int Dim>
 void alpha_simplex_exact(
-	const PointsMpzfExpr&                               points_exact,
-	const PointsQuotientExpr&                           points_exact_q,
-	Filtration&                                         delX,
-	const Index                                         p,
-	const Index                                         simplex_id,
-	const array<vector<Eigen::Index>, MAX_NUM_COLOURS>& global_verts_by_colour,
-	const array<vector<Eigen::Index>, MAX_NUM_COLOURS>& ext_verts_by_colour,
-	TypeConverter<cmb::SolutionExactType, double>&      to_double,
-	const bool                                          clamp_to_cofacets
+	const PointsMpzfExpr&                          points_exact,
+	const PointsQuotientExpr&                      points_exact_q,
+	Filtration&                                    delX,
+	const Index                                    p,
+	const Index                                    simplex_id,
+	AlphaWorkspace<Dim>&                           ws,
+	TypeConverter<cmb::SolutionExactType, double>& to_double,
+	const bool                                     clamp_to_cofacets
 ) {
 	// Because E * c = b constrains all vertices of colour j to lie at the same distance from
 	// the centre, bounding all simplex vertices is algebraically equivalent to bounding one
 	// representative vertex per colour present in the simplex.
-	vector<Eigen::Index> rep_global_verts;
-	rep_global_verts.reserve(MAX_NUM_COLOURS);
 	Eigen::Index total_rows = 0;
-	for (const auto& verts_j: global_verts_by_colour) {
-		if (!verts_j.empty()) {
-			rep_global_verts.push_back(verts_j[0]);
-			if (verts_j.size() > 1) {
-				total_rows += static_cast<Eigen::Index>(verts_j.size() - 1);
-			}
+	for (Colours mask = ws.active_mask; mask != 0U;
+	     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
+		const auto& verts_j = ws.global_verts_by_colour[static_cast<size_t>(countr_zero(mask))];
+		ws.rep_global_verts.push_back(verts_j[0]);
+		if (verts_j.size() > 1) {
+			total_rows += static_cast<Eigen::Index>(verts_j.size() - 1);
 		}
 	}
+
 	MatrixX<Mpzf> E(total_rows, points_exact.rows());
 	VectorX<Mpzf> b(total_rows);
 	Eigen::Index  row_offset = 0;
-	for (const auto& verts_j: global_verts_by_colour) {
+	for (Colours mask = ws.active_mask; mask != 0U;
+	     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
+		const auto& verts_j = ws.global_verts_by_colour[static_cast<size_t>(countr_zero(mask))];
 		if (verts_j.size() <= 1) {
 			continue;
 		}
@@ -486,7 +531,7 @@ void alpha_simplex_exact(
 		row_offset                       += num_new_rows;
 	}
 
-	const MatrixX<Mpzf> rep_pts_exact = points_exact(all, rep_global_verts);
+	const MatrixX<Mpzf> rep_pts_exact = points_exact(all, ws.rep_global_verts);
 	auto&& [centre, sq_radius, success] =
 		constrained_miniball<SolutionPrecision::EXACT>(rep_pts_exact, E, b);
 	assert(success && "Exact constrained miniball failed.");
@@ -497,10 +542,12 @@ void alpha_simplex_exact(
 	}
 
 	bool stack_is_empty = true;
-	for (const size_t j: std::views::iota(size_t{0}, size_t{MAX_NUM_COLOURS})) {
-		const auto& verts_j = global_verts_by_colour.at(j);
-		const auto& ext_j   = ext_verts_by_colour.at(j);
-		if (verts_j.empty() || ext_j.empty()) {
+	for (Colours mask = ws.active_mask; mask != 0U;
+	     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
+		const auto  j       = static_cast<size_t>(countr_zero(mask));
+		const auto& verts_j = ws.global_verts_by_colour[j];
+		const auto& ext_j   = ws.ext_verts_by_colour[j];
+		if (ext_j.empty()) {
 			continue;
 		}
 		const VectorX<Quotient<Mpzf>> v0_q       = points_exact_q.col(verts_j[0]);
@@ -525,69 +572,27 @@ void alpha_simplex_exact(
 	}
 }
 
-// Compute the chromatic alpha filtration value for a single simplex (p, simplex_id) using
-// IEEE-754 double precision with exact single-simplex fallback.
-//
-// Preconditions:
-//   - All (p + 1)-simplices (when p < delX.dimension()) have already had their filtration
-//     values finalized and will not be modified during dimension p.
-//   - verts has size (p + 1); cofacet_verts has size (p + 2).
-//
-// Numerical steps:
-//   1. Partition simplex vertices by colour (storing both global vertex indices and local
-//      column indices into the anchor-shifted simplex matrix).
-//   2. For p < dim, extract strictly external coface vertices (each (p + 1)-cofacet contributes
-//      exactly one vertex not belonging to the current p-simplex). Excluding the simplex's own
-//      vertices avoids false empty-stack failures from 1-ULP differences among vertices of the
-//      same colour within the simplex.
-//   3. Shift the simplex vertices by anchor = points.col(verts[0]) before calling
-//      equidistant_subspace in double, eliminating squared-norm cancellation when the point
-//      cloud lies far from the origin.
-//   4. Solve constrained_miniball<DOUBLE, DOUBLE_WITH_FALLBACK> on the shifted system. If the
-//      solver reports failure or triggers internal exact fallback on the double-rounded (E, b),
-//      fall back to alpha_simplex_exact so (E, b) is rebuilt exactly from original coordinates.
-//   5. Check equidistant consistency in the same anchor-shifted frame across all vertices of
-//      each colour in the simplex.
-//   6. For p < dim, apply a three-way filtered empty-stack test in the anchor-shifted frame:
-//      clearly non-empty -> min cofacet value; clearly empty -> sqrt(sq_radius) directly
-//      clamped against min cofacet value; ambiguous -> fall back to alpha_simplex_exact.
+// Compute the chromatic alpha filtration value for a single simplex `(p, simplex_id)` using
+// IEEE-754 double precision with exact single-simplex fallback, templated on ambient dimension
+// `Dim` (`2`, `3`, or `Eigen::Dynamic`) so low-dimensional vectors live on the stack.
+template <int Dim>
 void alpha_simplex_double(
-	const MatrixXd&       points,
-	const vector<Colour>& colours,
-	Filtration&           delX,
-	const Index           p,
-	const Index           simplex_id,
-	vector<Index>&        verts,
-	vector<Index>&        cofacet_verts,
-	LazyExactToDouble&    lazy_to_double
-#ifndef NDEBUG
-	,
-	size_t& exact_fallbacks
-#endif
+	const MatrixXd&          points,
+	const span<const Colour> colours,
+	Filtration&              delX,
+	const Index              p,
+	const Index              simplex_id,
+	AlphaWorkspace<Dim>&     ws,
+	LazyExactToDouble&       lazy_to_double
 ) {
 	constexpr double eq_rel_tol  = 1e-9;
 	constexpr double stack_tol   = 1e-9;
 	constexpr double scale_floor = 1e-30;
+	using VecD                   = Eigen::Matrix<double, Dim, 1>;
 
-	delX.vertex_idxs_into(p, simplex_id, verts);
-
-	array<vector<Eigen::Index>, MAX_NUM_COLOURS> local_verts_by_colour;
-	array<vector<Eigen::Index>, MAX_NUM_COLOURS> global_verts_by_colour;
-	for (size_t local_idx = 0; local_idx < verts.size(); ++local_idx) {
-		const Index  v = verts[local_idx];
-		const Colour c = colours[static_cast<size_t>(v)];
-		local_verts_by_colour.at(c).push_back(static_cast<Eigen::Index>(local_idx));
-		global_verts_by_colour.at(c).push_back(static_cast<Eigen::Index>(v));
-	}
-
-	// Collect strictly external coface vertices (unique per (p + 1)-cofacet).
-	const auto ext_verts_by_colour =
-		collect_external_coface_vertices(delX, colours, p, simplex_id, verts, cofacet_verts);
+	prepare_alpha_simplex_workspace(delX, colours, p, simplex_id, ws);
 
 	auto run_exact_fallback = [&]() -> void {
-#ifndef NDEBUG
-		++exact_fallbacks;
-#endif
 		// Pass lazy Eigen cast expressions so only this simplex's vertices and external coface
 		// vertices are converted to CGAL::Mpzf / Quotient<Mpzf>.
 		alpha_simplex_exact(
@@ -596,77 +601,103 @@ void alpha_simplex_double(
 			delX,
 			p,
 			simplex_id,
-			global_verts_by_colour,
-			ext_verts_by_colour,
+			ws,
 			lazy_to_double.get(),
 			/*clamp_to_cofacets=*/true
 		);
 	};
 
-	// Translate simplex vertices by anchor = points.col(verts[0]) before constructing the
-	// equidistant-subspace constraints (E_d, b_d) so that squared norms remain O(diameter^2).
-	const VectorXd anchor      = points.col(static_cast<Eigen::Index>(verts[0]));
-	const MatrixXd shifted_pts = points(all, verts).colwise() - anchor;
+	const VecD anchor = points.col(static_cast<Eigen::Index>(ws.verts[0]));
+	VecD       centre;
+	double     sq_radius = 0.0;
 
-	// Collect one representative local vertex index per colour present in this simplex.
-	// Because E_d * c = b_d constrains all vertices of colour j to lie at the exact same
-	// distance from the centre, bounding all vertices of the simplex is mathematically
-	// equivalent to bounding one representative vertex per colour. Passing only one
-	// representative per colour avoids redundant equal-distance vertices triggering the
-	// near-boundary Welzl fallback and shrinks the constrained miniball problem size.
-	vector<Eigen::Index> rep_local_verts;
-	rep_local_verts.reserve(MAX_NUM_COLOURS);
-	Eigen::Index total_rows = 0;
-	for (const auto& local_verts_j: local_verts_by_colour) {
-		if (!local_verts_j.empty()) {
-			rep_local_verts.push_back(local_verts_j[0]);
+	if (p == 1) {
+		// Fast path for edges: the constrained miniball of any 2-vertex edge (monochromatic or
+		// bichromatic) is trivially the midpoint and half-length squared; still runs the full
+		// external-coface empty-stack verification below.
+		const VecD   diff    = points.col(static_cast<Eigen::Index>(ws.verts[1])) - anchor;
+		const double edge_sq = diff.squaredNorm();
+		if (!std::isfinite(edge_sq) || (edge_sq == 0.0 && (diff.array() != 0.0).any())) {
+			run_exact_fallback();
+			return;
+		}
+		ws.shifted_pts.resize(points.rows(), 2);
+		ws.shifted_pts.col(0).setZero();
+		ws.shifted_pts.col(1) = diff;
+		centre                = 0.5 * diff;
+		sq_radius             = 0.25 * edge_sq;
+		if (!centre.allFinite() || !std::isfinite(sq_radius)) {
+			run_exact_fallback();
+			return;
+		}
+	} else {
+		ws.shifted_pts = points(all, ws.verts).colwise() - anchor;
+
+		Eigen::Index total_rows = 0;
+		for (Colours mask = ws.active_mask; mask != 0U;
+		     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
+			const auto& local_verts_j =
+				ws.local_verts_by_colour[static_cast<size_t>(countr_zero(mask))];
+			ws.rep_local_verts.push_back(local_verts_j[0]);
 			if (local_verts_j.size() > 1) {
 				total_rows += static_cast<Eigen::Index>(local_verts_j.size() - 1);
 			}
 		}
-	}
-	MatrixXd     E_d(total_rows, points.rows());
-	VectorXd     b_d(total_rows);
-	Eigen::Index row_offset = 0;
-	for (const auto& local_verts_j: local_verts_by_colour) {
-		if (local_verts_j.size() <= 1) {
-			continue;
+		ws.E_d.resize(total_rows, points.rows());
+		ws.b_d.resize(total_rows);
+		Eigen::Index row_offset = 0;
+		for (Colours mask = ws.active_mask; mask != 0U;
+		     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
+			const auto& local_verts_j =
+				ws.local_verts_by_colour[static_cast<size_t>(countr_zero(mask))];
+			if (local_verts_j.size() <= 1) {
+				continue;
+			}
+			const auto num_new_rows      = static_cast<Eigen::Index>(local_verts_j.size() - 1);
+			auto       E_new_rows        = ws.E_d.middleRows(row_offset, num_new_rows);
+			auto       b_new_rows        = ws.b_d.segment(row_offset, num_new_rows);
+			tie(E_new_rows, b_new_rows)  = equidistant_subspace(ws.shifted_pts(all, local_verts_j));
+			row_offset                  += num_new_rows;
 		}
-		const auto num_new_rows      = static_cast<Eigen::Index>(local_verts_j.size() - 1);
-		auto       E_new_rows        = E_d.middleRows(row_offset, num_new_rows);
-		auto       b_new_rows        = b_d.segment(row_offset, num_new_rows);
-		tie(E_new_rows, b_new_rows)  = equidistant_subspace(shifted_pts(all, local_verts_j));
-		row_offset                  += num_new_rows;
-	}
 
-	bool cmb_fell_back = false;
-	auto [centre, sq_radius, success] =
-		constrained_miniball<SolutionPrecision::DOUBLE, ComputationPrecision::DOUBLE_WITH_FALLBACK>(
-			shifted_pts(all, rep_local_verts),
-			E_d,
-			b_d,
+		bool cmb_fell_back                      = false;
+		auto [mb_centre, mb_sq_radius, success] = constrained_miniball<
+			SolutionPrecision::DOUBLE,
+			ComputationPrecision::DOUBLE_WITH_FALLBACK>(
+			ws.shifted_pts(all, ws.rep_local_verts),
+			ws.E_d,
+			ws.b_d,
 			&cmb_fell_back,
 			lazy_to_double.ptr_if_ready()
 		);
-	if (!success || cmb_fell_back || !centre.allFinite() || !std::isfinite(sq_radius)) {
-		// Re-solve from exact original coordinates so E and b have zero double-rounding error.
-		run_exact_fallback();
-		return;
+		if (!success || cmb_fell_back || !mb_centre.allFinite() || !std::isfinite(mb_sq_radius)) {
+			// Re-solve from exact original coordinates so E and b have zero double-rounding error.
+			run_exact_fallback();
+			return;
+		}
+		centre    = mb_centre;
+		sq_radius = mb_sq_radius;
 	}
 
-	// Verify colour-equidistance consistency and (for p < dim) evaluate the three-way filtered
-	// empty-stack predicate in the same anchor-shifted coordinate frame.
+	// (1) Verify that for each colour, all vertices inside the simplex having that colour
+	// are equidistant from the centre that we found, within acceptable tolerance.
+	// (2) Also verify that maximum distance of any point from the centre is at most
+	// the radius that we found.
+	// Ideally both of these are always true, but floating point inaccuracies
+	// in the miniball solution might cause these conditions to be violated.
+	// If either of the conditions are violated we recompute the centre and radius
+	// with exact arithmetic.
+	// Finally, if (p < dimension of the complex), check that the stack is indeed empty.
 	bool certainly_non_empty = false;
 	bool has_ambiguous       = false;
-	for (const size_t j: std::views::iota(size_t{0}, size_t{MAX_NUM_COLOURS})) {
-		const auto& local_verts_j = local_verts_by_colour.at(j);
-		if (local_verts_j.empty()) {
-			continue;
-		}
-		double r_min_sq = numeric_limits<double>::infinity();
-		double r_max_sq = -1.0;
+	for (Colours mask = ws.active_mask; mask != 0U;
+	     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
+		const auto  j             = static_cast<size_t>(countr_zero(mask));
+		const auto& local_verts_j = ws.local_verts_by_colour[j];
+		double      r_min_sq      = numeric_limits<double>::infinity();
+		double      r_max_sq      = -1.0;
 		for (const Eigen::Index local_idx: local_verts_j) {
-			const double d2 = (shifted_pts.col(local_idx) - centre).squaredNorm();
+			const double d2 = (ws.shifted_pts.col(local_idx) - centre).squaredNorm();
 			if (!std::isfinite(d2)) {
 				run_exact_fallback();
 				return;
@@ -686,13 +717,13 @@ void alpha_simplex_double(
 		if (p == delX.dimension()) {
 			continue;
 		}
-		const auto& ext_j = ext_verts_by_colour.at(j);
+		const auto& ext_j = ws.ext_verts_by_colour[j];
 		if (ext_j.empty()) {
 			continue;
 		}
 		double min_ext_sq = numeric_limits<double>::infinity();
 		for (const Eigen::Index ext_vertex: ext_j) {
-			const double d2 = ((points.col(ext_vertex) - anchor) - centre).squaredNorm();
+			const double d2 = (points.col(ext_vertex) - anchor - centre).squaredNorm();
 			if (!std::isfinite(d2)) {
 				run_exact_fallback();
 				return;
@@ -705,12 +736,13 @@ void alpha_simplex_double(
 		if (delta_hi < -stack_tol * scale) {
 			// At least one external vertex of colour j lies strictly inside the colour-j ball;
 			// the stack is certainly non-empty regardless of other colours.
+			// We don't break since the non-emptiness might be because of bad conditioning;
+			// we test equidistance consistency across all remaining active colours.
 			certainly_non_empty = true;
-			break;
-		}
-		if (delta_lo <= stack_tol * scale) {
+		} else if (delta_lo <= stack_tol * scale) {
 			// Nearest external vertex of colour j lies within the ambiguity band around the
-			// colour-j sphere; defer exact fallback unless another colour proves non-empty.
+			// colour-j sphere; defer exact arithmetic fallback unless another colour proves
+			// non-empty.
 			has_ambiguous = true;
 		}
 	}
@@ -746,23 +778,202 @@ void alpha_simplex_double(
 	delX.value_at(p, simplex_id) = val;
 }
 
+template <int Dim>
+void alpha_double_serial(
+	const MatrixXd&          points,
+	const span<const Colour> colours,
+	Filtration&              delX
+) {
+	if (delX.dimension() < 1) {
+		return;
+	}
+	LazyExactToDouble   lazy_to_double;
+	AlphaWorkspace<Dim> ws;
+	for (Index p = delX.dimension(); p >= 1; --p) {
+		for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(p))) {
+			alpha_simplex_double<Dim>(points, colours, delX, p, simplex_id, ws, lazy_to_double);
+		}
+	}
+}
+
+template <int Dim>
+void alpha_double_mt(
+	const MatrixXd&          points,
+	const span<const Colour> colours,
+	Filtration&              delX,
+	const std::optional<int> max_num_threads
+) {
+	if (delX.dimension() < 1) {
+		return;
+	}
+	task_arena arena(
+		constraints{
+			.numa_id              = automatic,
+			.max_concurrency      = max_num_threads.value_or(int{automatic}),
+			.core_type            = automatic,
+			.max_threads_per_core = 1,
+		}
+	);
+	enumerable_thread_specific<LazyExactToDouble>   thread_local_to_double;
+	enumerable_thread_specific<AlphaWorkspace<Dim>> thread_local_ws;
+
+	// Iterate top-down across dimensions; every (p + 1)-simplex is finalized before
+	// dimension p begins, so parallel workers safely read p + 1 and write their own slot in p.
+	for (Index p = delX.dimension(); p >= 1; --p) {
+		const Index num_simplices = delX.size_in_dimension(p);
+		arena.execute([&] -> void {
+			parallel_for(
+				blocked_range<Index>(0, num_simplices, 500),
+				[&](const blocked_range<Index>& r) -> void {
+					auto& lazy_to_double = thread_local_to_double.local();
+					auto& ws             = thread_local_ws.local();
+					for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
+						alpha_simplex_double<
+							Dim>(points, colours, delX, p, simplex_id, ws, lazy_to_double);
+					}
+				}
+			);
+		});
+	}
+}
+
+template <ArithmeticPrecision Precision>
+void fill_delaunay_rips_serial(const MatrixXd& points, Filtration& delX) {
+	if (delX.dimension() < 1) {
+		return;
+	}
+	if constexpr (Precision == ArithmeticPrecision::EXACT) {
+		auto            to_double      = TypeConverter<cmb::SolutionExactType, double>{};
+		const auto      one_by_four    = Quotient<Mpzf>(1, 4);
+		auto            points_exact_q = points.template cast<Quotient<Mpzf>>();
+		array<Index, 2> verts{};
+		for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
+			delX.vertex_idxs_into(1, edge_id, verts);
+			delX.value_at(1, edge_id) = sqrt(to_double(
+				(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
+				 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
+					.squaredNorm() *
+				one_by_four
+			));
+		}
+		delX.propagate_filt_values(1, true);
+	} else {
+		LazyExactToDouble lazy_to_double;
+		array<Index, 2>   verts{};
+		for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
+			delX.vertex_idxs_into(1, edge_id, verts);
+			delX.value_at(1, edge_id) =
+				edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
+		}
+		delX.propagate_filt_values(1, true);
+	}
+}
+
+template <ArithmeticPrecision Precision>
+void fill_alpha_exact_serial(
+	const MatrixXd&          points,
+	const span<const Colour> colours,
+	Filtration&              delX
+) {
+	if (delX.dimension() < 1) {
+		return;
+	}
+	auto                           to_double      = TypeConverter<cmb::SolutionExactType, double>{};
+	const MatrixX<Mpzf>            points_exact   = points.template cast<Mpzf>();
+	const MatrixX<Quotient<Mpzf>>  points_exact_q = points.template cast<Quotient<Mpzf>>();
+	AlphaWorkspace<Eigen::Dynamic> ws;
+	for (Index p = delX.dimension(); p >= 1; --p) {
+		for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(p))) {
+			prepare_alpha_simplex_workspace(delX, colours, p, simplex_id, ws);
+			alpha_simplex_exact(
+				points_exact,
+				points_exact_q,
+				delX,
+				p,
+				simplex_id,
+				ws,
+				to_double,
+				/*clamp_to_cofacets=*/false
+			);
+		}
+	}
+}
+
+template <ArithmeticPrecision Precision>
+void fill_delaunay_cech_serial(const MatrixXd& points, Filtration& delX) {
+	if (delX.dimension() < 1) {
+		return;
+	}
+	const auto  ambient_dim   = static_cast<Index>(points.rows());
+	const Index solve_max_dim = min(delX.dimension(), ambient_dim);
+
+	if constexpr (Precision == ArithmeticPrecision::EXACT) {
+		const auto points_exact   = points.template cast<Mpzf>();
+		auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
+		const auto one_by_four    = Quotient<Mpzf>(1, 4);
+		auto       to_double      = TypeConverter<cmb::SolutionExactType, double>{};
+		for (Index p = solve_max_dim; p > 1; --p) {
+			vector<Index> verts(static_cast<size_t>(p) + 1);
+			for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(p))) {
+				delX.vertex_idxs_into(p, simplex_id, verts);
+				auto&& [centre, sqRadius, success] =
+					miniball<SolutionPrecision::EXACT>(points_exact(all, verts));
+				assert(success && "Miniball failed.");
+				delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
+			}
+		}
+		array<Index, 2> verts{};
+		for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
+			delX.vertex_idxs_into(1, edge_id, verts);
+			delX.value_at(1, edge_id) = sqrt(to_double(
+				(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
+				 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
+					.squaredNorm() *
+				one_by_four
+			));
+		}
+		if (delX.dimension() > ambient_dim) {
+			// By Helly's theorem in R^d, any simplex of dim > d enters at the max birth radius
+			// of its codimension-1 facets.
+			delX.propagate_filt_values(ambient_dim, true);
+		}
+	} else {
+		LazyExactToDouble lazy_to_double;
+		for (Index p = solve_max_dim; p > 1; --p) {
+			vector<Index> verts(static_cast<size_t>(p) + 1);
+			for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(p))) {
+				delX.vertex_idxs_into(p, simplex_id, verts);
+				auto&& [centre, sq_radius, success] =
+					miniball<SolutionPrecision::DOUBLE, ComputationPrecision::DOUBLE_WITH_FALLBACK>(
+						points(all, verts),
+						nullptr,
+						lazy_to_double.ptr_if_ready()
+					);
+				assert(success && "Miniball with exact fallback failed.");
+				delX.value_at(p, simplex_id) = std::sqrt(max(0.0, sq_radius));
+			}
+		}
+		array<Index, 2> verts{};
+		for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
+			delX.vertex_idxs_into(1, edge_id, verts);
+			delX.value_at(1, edge_id) =
+				edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
+		}
+		enforce_cech_monotonicity(points, delX, solve_max_dim, lazy_to_double);
+		if (delX.dimension() > ambient_dim) {
+			// Apply Helly's theorem after monotonicity is finalised on 1 .. solve_max_dim.
+			delX.propagate_filt_values(ambient_dim, true);
+		}
+	}
+}
+
 }  // namespace
 
 namespace chalc {
 
-#ifndef NDEBUG
-auto last_fallback_stats() noexcept -> FallbackStats {
-	const auto& counters = fallback_counters();
-	return FallbackStats{
-		.total_checks    = counters.total_checks.load(std::memory_order_relaxed),
-		.exact_fallbacks = counters.exact_fallbacks.load(std::memory_order_relaxed),
-	};
-}
-#endif
-
 // Create a Delaunay triangulation from a collection of coordinate vectors.
 template <typename Concurrency_tag>
-auto delaunay(const MatrixXd& X, const vector<Colour>& colours) -> Filtration {
+auto delaunay(const MatrixXd& X, const span<const Colour> colours) -> Filtration {
 	if (X.cols() < 0 || std::cmp_greater_equal(X.cols(), INVALID_IDX)) {
 		throw runtime_error("Number of points is too large.");
 	}
@@ -773,124 +984,33 @@ auto delaunay(const MatrixXd& X, const vector<Colour>& colours) -> Filtration {
 		return Filtration{0, 0};
 	}
 
-	// Chromatic lift of the point cloud.
-	MatrixXd Y(chromatic_lift(X, colours));
+	// Chromatic lift of the point cloud (validates raw colour labels < MAX_NUM_COLOURS).
+	const MatrixXd Y(chromatic_lift(X, colours));
 	if (Y.rows() > static_cast<Eigen::Index>(numeric_limits<int>::max())) {
 		throw runtime_error("Dimension of stratified points is too large.");
 	}
-	auto points = matrix_columns_to_points_vec(Y);
-	// Spatial sorting for the points.
-	// This makes the insertion O(nlogn) instead of O(n^{ceil(d/2) + 1}).
-	vector<Index> indices(static_cast<size_t>(Y.cols()));
-	iota(indices, Index{0});
-	spatial_sort<Concurrency_tag>(
-		indices.begin(),
-		indices.end(),
-		SpatialSortingTraits(PointVectorPropertyMap(points.cbegin()))
-	);
-	// Insert the points into the Delaunay triangulation one by one
-	// and add their indexing data.
-	const auto                              max_dim = static_cast<int>(Y.rows());
-	auto                                    delY    = DelaunayTriangulation(max_dim);
-	DelaunayTriangulation::Full_cell_handle hint;
-	DelaunayTriangulation::Vertex_handle    v;
-	for (const Index idx: indices) {
-		v         = delY.insert(points[static_cast<size_t>(idx)], hint);
-		v->data() = idx;
-		hint      = v->full_cell();
-	}
 
-	// Initialise the filtration with the actual dimension of the triangulation.
-	// This way we have the correct dimension even if there are degenerate cases.
-	int cur_dim = delY.current_dimension();
-	// cur_dim = -2 -> empty triangulation, not possible in our case
-	// cur_dim = -1 -> only one point, corner case
-	// cur_dim = 0  -> only two points but no 1-simplex, impossible in our case
-	// cur_dim > 0  -> at least one edge
-	if (cur_dim < 0) {
-		cur_dim = 0;
+	switch (Y.rows()) {
+		case 1 :
+			return delaunay_impl<CGAL::Dimension_tag<1>, Concurrency_tag>(Y, colours);
+		case 2 :
+			return delaunay_impl<CGAL::Dimension_tag<2>, Concurrency_tag>(Y, colours);
+		case 3 :
+			return delaunay_impl<CGAL::Dimension_tag<3>, Concurrency_tag>(Y, colours);
+		case 4 :
+			return delaunay_impl<CGAL::Dimension_tag<4>, Concurrency_tag>(Y, colours);
+		case 5 :
+			return delaunay_impl<CGAL::Dimension_tag<5>, Concurrency_tag>(Y, colours);
+		default :
+			return delaunay_impl<CGAL::Dynamic_dimension_tag, Concurrency_tag>(Y, colours);
 	}
-	// Safe: Y.cols() == X.cols() < INVALID_IDX and cur_dim < Y.cols().
-	const auto    num_verts = static_cast<Index>(Y.cols());
-	const auto    dim       = static_cast<Index>(cur_dim);
-	Filtration    result(num_verts, dim);
-	vector<Index> max_cell_vertex_labels(static_cast<size_t>(dim) + 1);
-	for (auto cell_it = delY.finite_full_cells_begin(); cell_it != delY.finite_full_cells_end();
-	     cell_it++) {
-		// Iterate over the vertices of the cell and get their labels.
-		for (auto&& [label_it, vert_it] =
-		         tuple{max_cell_vertex_labels.begin(), cell_it->vertices_begin()};
-		     // vert_it != cell_it->vertices_end();
-			 // vert_it++) { // BUG IN CGAL: vertices_end segfaults for cells with less vertices
-			 // than maximal_dimension
-		     vert_it != cell_it->vertices_end() && label_it != max_cell_vertex_labels.end();
-		     label_it++, vert_it++) {
-			*label_it = (*vert_it)->data();
-		}
-		result.add_simplex(max_cell_vertex_labels, 0.0);
-	}
-
-	// Modify the colours of the vertices.
-	Index vertex_id = 0;
-	for (const Colour c: colours) {
-		// Safe: colours.size() == num_verts < INVALID_IDX.
-		result.set_vertex_colour(vertex_id++, c);
-	}
-	result.propagate_colours();
-	return result;
 }
 
 // Create the chromatic Delaunay--Rips filtration (single-threaded).
 template <ArithmeticPrecision Precision>
-auto delaunay_rips(const MatrixXd& points, const vector<Colour>& colours) -> Filtration {
+auto delaunay_rips(const MatrixXd& points, const span<const Colour> colours) -> Filtration {
 	Filtration delX = delaunay(points, colours);
-
-	if constexpr (Precision == ArithmeticPrecision::EXACT) {
-		if (delX.dimension() >= 1) {
-			auto            to_double      = TypeConverter<cmb::SolutionExactType, double>{};
-			const auto      one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
-			auto            points_exact_q = points.template cast<Quotient<Mpzf>>();
-			array<Index, 2> verts{};
-			for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
-				delX.vertex_idxs_into(1, edge_id, verts);
-				delX.value_at(1, edge_id) = sqrt(to_double(
-					(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
-					 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
-						.squaredNorm() *
-					one_by_four
-				));
-			}
-			delX.propagate_filt_values(1, true);
-		}
-	} else {
-#ifndef NDEBUG
-		size_t total_checks    = 0;
-		size_t exact_fallbacks = 0;
-#endif
-		if (delX.dimension() >= 1) {
-			LazyExactToDouble lazy_to_double;
-			array<Index, 2>   verts{};
-			for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
-				delX.vertex_idxs_into(1, edge_id, verts);
-#ifndef NDEBUG
-				bool fell_back = false;
-				delX.value_at(1, edge_id) =
-					edge_half_length_double(points, verts[0], verts[1], lazy_to_double, &fell_back);
-				++total_checks;
-				if (fell_back) {
-					++exact_fallbacks;
-				}
-#else
-				delX.value_at(1, edge_id) =
-					edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
-#endif
-			}
-			delX.propagate_filt_values(1, true);
-		}
-#ifndef NDEBUG
-		record_fallback_stats(total_checks, exact_fallbacks);
-#endif
-	}
+	fill_delaunay_rips_serial<Precision>(points, delX);
 	return delX;
 }
 
@@ -898,35 +1018,257 @@ auto delaunay_rips(const MatrixXd& points, const vector<Colour>& colours) -> Fil
 template <ArithmeticPrecision Precision>
 auto delaunay_rips_parallel(
 	const MatrixXd&          points,
-	const vector<Colour>&    colours,
+	const span<const Colour> colours,
 	const std::optional<int> max_num_threads
 ) -> Filtration {
 	if (max_num_threads.has_value() && *max_num_threads <= 0) {
 		throw domain_error("max_num_threads must be positive.");
 	}
 	Filtration delX = delaunay<CGAL::Parallel_tag>(points, colours);
+	if (delX.dimension() < 1 || delX.size_in_dimension(1) <= PARALLEL_EDGE_THRESHOLD) {
+		fill_delaunay_rips_serial<Precision>(points, delX);
+		return delX;
+	}
+
+	const Index num_edges = delX.size_in_dimension(1);
+	task_arena  arena(
+		constraints{
+			.numa_id              = automatic,
+			.max_concurrency      = max_num_threads.value_or(int{automatic}),
+			.core_type            = automatic,
+			.max_threads_per_core = 1,
+		}
+	);
 
 	if constexpr (Precision == ArithmeticPrecision::EXACT) {
-		if (delX.dimension() >= 1) {
-			auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
-			const auto one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
+		auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
+		const auto one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
+		enumerable_thread_specific<TypeConverter<cmb::SolutionExactType, double>>
+			thread_local_to_double;
 
-			task_arena arena(
-				constraints{
-					.numa_id              = automatic,
-					.max_concurrency      = max_num_threads.value_or(int{automatic}),
-					.core_type            = automatic,
-					.max_threads_per_core = 1
+		arena.execute([&] -> void {
+			parallel_for(
+				blocked_range<Index>(0, num_edges, 10000),
+				[&](const blocked_range<Index>& r) -> void {
+					auto&&          to_double = thread_local_to_double.local();
+					array<Index, 2> verts{};
+					for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
+						delX.vertex_idxs_into(1, edge_id, verts);
+						delX.value_at(1, edge_id) = sqrt(to_double(
+							(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
+							 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
+								.squaredNorm() *
+							one_by_four
+						));
+					}
 				}
 			);
+		});
+		delX.propagate_filt_values(1, true);
+	} else {
+		enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
+		arena.execute([&] -> void {
+			parallel_for(
+				blocked_range<Index>(0, num_edges, 10000),
+				[&](const blocked_range<Index>& r) -> void {
+					auto&           lazy_to_double = thread_local_to_double.local();
+					array<Index, 2> verts{};
+					for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
+						delX.vertex_idxs_into(1, edge_id, verts);
+						delX.value_at(1, edge_id) =
+							edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
+					}
+				}
+			);
+		});
+		delX.propagate_filt_values(1, true);
+	}
+	return delX;
+}
 
-			enumerable_thread_specific<TypeConverter<cmb::SolutionExactType, double>>
-				thread_local_to_double;
+// Compute the chromatic alpha filtration (single-threaded).
+template <ArithmeticPrecision Precision>
+auto alpha(const MatrixXd& points, const span<const Colour> colours) -> Filtration {
+	Filtration delX(delaunay(points, colours));
 
-			const Index num_edges = delX.size_in_dimension(1);
+	if constexpr (Precision == ArithmeticPrecision::EXACT) {
+		fill_alpha_exact_serial<Precision>(points, colours, delX);
+	} else {
+		switch (points.rows()) {
+			case 2 :
+				alpha_double_serial<2>(points, colours, delX);
+				break;
+			case 3 :
+				alpha_double_serial<3>(points, colours, delX);
+				break;
+			default :
+				alpha_double_serial<Eigen::Dynamic>(points, colours, delX);
+				break;
+		}
+	}
+	return delX;
+}
+
+// Construct the chromatic alpha filtration with parallelisation.
+template <ArithmeticPrecision Precision>
+auto alpha_parallel(
+	const MatrixXd&          points,
+	const span<const Colour> colours,
+	const std::optional<int> max_num_threads
+) -> Filtration {
+	if (max_num_threads.has_value() && *max_num_threads <= 0) {
+		throw domain_error("max_num_threads must be positive.");
+	}
+	Filtration delX(delaunay<CGAL::Parallel_tag>(points, colours));
+	if (delX.dimension() < 1) {
+		return delX;
+	}
+
+	if constexpr (Precision == ArithmeticPrecision::EXACT) {
+		if (delX.size() < PARALLEL_SIMPLEX_THRESHOLD) {
+			fill_alpha_exact_serial<Precision>(points, colours, delX);
+			return delX;
+		}
+		task_arena arena(
+			constraints{
+				.numa_id              = automatic,
+				.max_concurrency      = max_num_threads.value_or(int{automatic}),
+				.core_type            = automatic,
+				.max_threads_per_core = 1,
+			}
+		);
+
+		enumerable_thread_specific<TypeConverter<cmb::SolutionExactType, double>>
+																   thread_local_to_double;
+		enumerable_thread_specific<AlphaWorkspace<Eigen::Dynamic>> thread_local_ws;
+
+		const MatrixX<Mpzf>           points_exact   = points.template cast<Mpzf>();
+		const MatrixX<Quotient<Mpzf>> points_exact_q = points.template cast<Quotient<Mpzf>>();
+
+		for (Index p = delX.dimension(); p >= 1; --p) {
+			const Index num_simplices = delX.size_in_dimension(p);
 			arena.execute([&] -> void {
 				parallel_for(
-					blocked_range<Index>(0, num_edges, 10000),
+					blocked_range<Index>(0, num_simplices, 500),
+					[&](const blocked_range<Index>& r) -> void {
+						auto&& to_double = thread_local_to_double.local();
+						auto&  ws        = thread_local_ws.local();
+						for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
+							prepare_alpha_simplex_workspace(delX, colours, p, simplex_id, ws);
+							alpha_simplex_exact(
+								points_exact,
+								points_exact_q,
+								delX,
+								p,
+								simplex_id,
+								ws,
+								to_double,
+								/*clamp_to_cofacets=*/false
+							);
+						}
+					}
+				);
+			});
+		}
+	} else {
+		if (delX.size() < PARALLEL_SIMPLEX_THRESHOLD) {
+			switch (points.rows()) {
+				case 2 :
+					alpha_double_serial<2>(points, colours, delX);
+					break;
+				case 3 :
+					alpha_double_serial<3>(points, colours, delX);
+					break;
+				default :
+					alpha_double_serial<Eigen::Dynamic>(points, colours, delX);
+					break;
+			}
+		} else {
+			switch (points.rows()) {
+				case 2 :
+					alpha_double_mt<2>(points, colours, delX, max_num_threads);
+					break;
+				case 3 :
+					alpha_double_mt<3>(points, colours, delX, max_num_threads);
+					break;
+				default :
+					alpha_double_mt<Eigen::Dynamic>(points, colours, delX, max_num_threads);
+					break;
+			}
+		}
+	}
+
+	return delX;
+}
+
+// Create the chromatic Delaunay--Čech filtration (single-threaded).
+template <ArithmeticPrecision Precision>
+auto delaunay_cech(const MatrixXd& points, const span<const Colour> colours) -> Filtration {
+	Filtration delX(delaunay(points, colours));
+	fill_delaunay_cech_serial<Precision>(points, delX);
+	return delX;
+}
+
+// Create the chromatic Delaunay--Čech filtration with parallelisation.
+template <ArithmeticPrecision Precision>
+auto delaunay_cech_parallel(
+	const MatrixXd&          points,
+	const span<const Colour> colours,
+	const std::optional<int> max_num_threads
+) -> Filtration {
+	if (max_num_threads.has_value() && *max_num_threads <= 0) {
+		throw domain_error("max_num_threads must be positive.");
+	}
+	Filtration delX(delaunay<CGAL::Parallel_tag>(points, colours));
+	if (delX.dimension() < 1 || delX.size() < PARALLEL_SIMPLEX_THRESHOLD) {
+		fill_delaunay_cech_serial<Precision>(points, delX);
+		return delX;
+	}
+
+	const auto  ambient_dim   = static_cast<Index>(points.rows());
+	const Index solve_max_dim = min(delX.dimension(), ambient_dim);
+
+	task_arena arena(
+		constraints{
+			.numa_id              = automatic,
+			.max_concurrency      = max_num_threads.value_or(int{automatic}),
+			.core_type            = automatic,
+			.max_threads_per_core = 1,
+		}
+	);
+
+	if constexpr (Precision == ArithmeticPrecision::EXACT) {
+		auto       points_exact   = points.template cast<Mpzf>();
+		auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
+		const auto one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
+		enumerable_thread_specific<TypeConverter<cmb::SolutionExactType, double>>
+			thread_local_to_double;
+
+		arena.execute([&] -> void {
+			task_group tg;
+			for (Index p = solve_max_dim; p > 1; --p) {
+				const Index num_simplices = delX.size_in_dimension(p);
+				tg.run([&, p, num_simplices] -> void {
+					parallel_for(
+						blocked_range<Index>(0, num_simplices, 500),
+						[&](const blocked_range<Index>& r) -> void {
+							auto&&        to_double = thread_local_to_double.local();
+							vector<Index> verts(static_cast<size_t>(p) + 1);
+							for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
+								delX.vertex_idxs_into(p, simplex_id, verts);
+								auto&& [centre, sqRadius, success] =
+									miniball<SolutionPrecision::EXACT>(points_exact(all, verts));
+								assert(success && "Miniball failed.");
+								delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
+							}
+						}
+					);
+				});
+			}
+			const Index num_edges = delX.size_in_dimension(1);
+			tg.run([&, num_edges] -> void {
+				parallel_for(
+					blocked_range<Index>(0, num_edges, 2000),
 					[&](const blocked_range<Index>& r) -> void {
 						auto&&          to_double = thread_local_to_double.local();
 						array<Index, 2> verts{};
@@ -942,655 +1284,116 @@ auto delaunay_rips_parallel(
 					}
 				);
 			});
-			delX.propagate_filt_values(1, true);
+			tg.wait();
+		});
+		if (delX.dimension() > ambient_dim) {
+			delX.propagate_filt_values(ambient_dim, true);
 		}
 	} else {
-#ifndef NDEBUG
-		size_t total_checks    = 0;
-		size_t exact_fallbacks = 0;
-#endif
-		if (delX.dimension() >= 1) {
-			task_arena arena(
-				constraints{
-					.numa_id              = automatic,
-					.max_concurrency      = max_num_threads.value_or(int{automatic}),
-					.core_type            = automatic,
-					.max_threads_per_core = 1
-				}
-			);
-
-			enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
-#ifndef NDEBUG
-			enumerable_thread_specific<LocalFallbackCounter> thread_local_stats;
-#endif
-			const Index num_edges = delX.size_in_dimension(1);
-			arena.execute([&] -> void {
-				parallel_for(
-					blocked_range<Index>(0, num_edges, 10000),
-					[&](const blocked_range<Index>& r) -> void {
-						auto& lazy_to_double = thread_local_to_double.local();
-#ifndef NDEBUG
-						auto& stats = thread_local_stats.local();
-#endif
-						array<Index, 2> verts{};
-						for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
-							delX.vertex_idxs_into(1, edge_id, verts);
-#ifndef NDEBUG
-							bool fell_back            = false;
-							delX.value_at(1, edge_id) = edge_half_length_double(
-								points,
-								verts[0],
-								verts[1],
-								lazy_to_double,
-								&fell_back
-							);
-							++stats.total_checks;
-							if (fell_back) {
-								++stats.exact_fallbacks;
-							}
-#else
-							delX.value_at(1, edge_id) =
-								edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
-#endif
-						}
-					}
-				);
-			});
-			delX.propagate_filt_values(1, true);
-#ifndef NDEBUG
-			for (const auto& stats: thread_local_stats) {
-				total_checks    += stats.total_checks;
-				exact_fallbacks += stats.exact_fallbacks;
-			}
-#endif
-		}
-#ifndef NDEBUG
-		record_fallback_stats(total_checks, exact_fallbacks);
-#endif
-	}
-	return delX;
-}
-
-// Compute the chromatic alpha filtration (single-threaded).
-template <ArithmeticPrecision Precision>
-auto alpha(const MatrixXd& points, const vector<Colour>& colours) -> Filtration {
-	Filtration delX(delaunay(points, colours));
-
-	if constexpr (Precision == ArithmeticPrecision::EXACT) {
-		if (delX.dimension() >= 1) {
-			auto                to_double    = TypeConverter<cmb::SolutionExactType, double>{};
-			const MatrixX<Mpzf> points_exact = points.template cast<Mpzf>();
-			const MatrixX<Quotient<Mpzf>> points_exact_q = points.template cast<Quotient<Mpzf>>();
-
-			for (Index p = delX.dimension(); p >= 1; --p) {
-				vector<Index> verts(static_cast<size_t>(p) + 1);
-				vector<Index> cofacet_verts(static_cast<size_t>(p) + 2);
-				for (const Index simplex_id:
-				     std::views::iota(Index{0}, delX.size_in_dimension(p))) {
-					delX.vertex_idxs_into(p, simplex_id, verts);
-					array<vector<Eigen::Index>, MAX_NUM_COLOURS> verts_by_colour;
-					for (const Index v: verts) {
-						verts_by_colour.at(colours[static_cast<size_t>(v)])
-							.push_back(static_cast<Eigen::Index>(v));
-					}
-					const auto ext_verts_by_colour = collect_external_coface_vertices(
-						delX,
-						colours,
-						p,
-						simplex_id,
-						verts,
-						cofacet_verts
-					);
-					alpha_simplex_exact(
-						points_exact,
-						points_exact_q,
-						delX,
-						p,
-						simplex_id,
-						verts_by_colour,
-						ext_verts_by_colour,
-						to_double,
-						/*clamp_to_cofacets=*/false
-					);
-				}
-			}
-		}
-	} else {
-#ifndef NDEBUG
-		size_t total_checks    = 0;
-		size_t exact_fallbacks = 0;
-#endif
-		if (delX.dimension() >= 1) {
-			LazyExactToDouble lazy_to_double;
-			for (Index p = delX.dimension(); p >= 1; --p) {
-				vector<Index> verts(static_cast<size_t>(p) + 1);
-				vector<Index> cofacet_verts(static_cast<size_t>(p) + 2);
-				for (const Index simplex_id:
-				     std::views::iota(Index{0}, delX.size_in_dimension(p))) {
-#ifndef NDEBUG
-					++total_checks;
-					alpha_simplex_double(
-						points,
-						colours,
-						delX,
-						p,
-						simplex_id,
-						verts,
-						cofacet_verts,
-						lazy_to_double,
-						exact_fallbacks
-					);
-#else
-					alpha_simplex_double(
-						points,
-						colours,
-						delX,
-						p,
-						simplex_id,
-						verts,
-						cofacet_verts,
-						lazy_to_double
-					);
-#endif
-				}
-			}
-		}
-#ifndef NDEBUG
-		record_fallback_stats(total_checks, exact_fallbacks);
-#endif
-	}
-	return delX;
-}
-
-// Construct the chromatic alpha filtration with parallelisation.
-template <ArithmeticPrecision Precision>
-auto alpha_parallel(
-	const MatrixXd&          points,
-	const vector<Colour>&    colours,
-	const std::optional<int> max_num_threads
-) -> Filtration {
-	if (max_num_threads.has_value() && *max_num_threads <= 0) {
-		throw domain_error("max_num_threads must be positive.");
-	}
-	Filtration delX(delaunay<CGAL::Parallel_tag>(points, colours));
-
-	if constexpr (Precision == ArithmeticPrecision::EXACT) {
-		if (delX.dimension() >= 1) {
-			task_arena arena(
-				constraints{
-					.numa_id              = automatic,
-					.max_concurrency      = max_num_threads.value_or(int{automatic}),
-					.core_type            = automatic,
-					.max_threads_per_core = 1
-				}
-			);
-
-			enumerable_thread_specific<TypeConverter<cmb::SolutionExactType, double>>
-				thread_local_to_double;
-
-			const MatrixX<Mpzf>           points_exact   = points.template cast<Mpzf>();
-			const MatrixX<Quotient<Mpzf>> points_exact_q = points.template cast<Quotient<Mpzf>>();
-
-			for (Index p = delX.dimension(); p >= 1; --p) {
+		enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
+		arena.execute([&] -> void {
+			task_group tg;
+			for (Index p = solve_max_dim; p > 1; --p) {
 				const Index num_simplices = delX.size_in_dimension(p);
-				arena.execute([&] -> void {
+				tg.run([&, p, num_simplices] -> void {
 					parallel_for(
 						blocked_range<Index>(0, num_simplices, 500),
 						[&](const blocked_range<Index>& r) -> void {
-							auto&&        to_double = thread_local_to_double.local();
-							vector<Index> verts(static_cast<size_t>(p) + 1);
-							vector<Index> cofacet_verts(static_cast<size_t>(p) + 2);
-							for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
-								delX.vertex_idxs_into(p, simplex_id, verts);
-								array<vector<Eigen::Index>, MAX_NUM_COLOURS> verts_by_colour;
-								for (const Index v: verts) {
-									verts_by_colour.at(colours[static_cast<size_t>(v)])
-										.push_back(static_cast<Eigen::Index>(v));
-								}
-								const auto ext_verts_by_colour = collect_external_coface_vertices(
-									delX,
-									colours,
-									p,
-									simplex_id,
-									verts,
-									cofacet_verts
-								);
-								alpha_simplex_exact(
-									points_exact,
-									points_exact_q,
-									delX,
-									p,
-									simplex_id,
-									verts_by_colour,
-									ext_verts_by_colour,
-									to_double,
-									/*clamp_to_cofacets=*/false
-								);
-							}
-						}
-					);
-				});
-			}
-		}
-	} else {
-#ifndef NDEBUG
-		size_t total_checks    = 0;
-		size_t exact_fallbacks = 0;
-#endif
-		if (delX.dimension() >= 1) {
-			task_arena arena(
-				constraints{
-					.numa_id              = automatic,
-					.max_concurrency      = max_num_threads.value_or(int{automatic}),
-					.core_type            = automatic,
-					.max_threads_per_core = 1
-				}
-			);
-
-			enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
-#ifndef NDEBUG
-			enumerable_thread_specific<LocalFallbackCounter> thread_local_stats;
-#endif
-
-			// Iterate top-down across dimensions; every (p + 1)-simplex is finalized before
-			// dimension p begins, so parallel workers safely read p + 1 and write their own slot in
-			// p.
-			for (Index p = delX.dimension(); p >= 1; --p) {
-				const Index num_simplices = delX.size_in_dimension(p);
-				arena.execute([&] -> void {
-					parallel_for(
-						blocked_range<Index>(0, num_simplices, 500),
-						[&](const blocked_range<Index>& r) -> void {
-							auto& lazy_to_double = thread_local_to_double.local();
-#ifndef NDEBUG
-							auto& stats = thread_local_stats.local();
-#endif
-							vector<Index> verts(static_cast<size_t>(p) + 1);
-							vector<Index> cofacet_verts(static_cast<size_t>(p) + 2);
-							for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
-#ifndef NDEBUG
-								++stats.total_checks;
-								alpha_simplex_double(
-									points,
-									colours,
-									delX,
-									p,
-									simplex_id,
-									verts,
-									cofacet_verts,
-									lazy_to_double,
-									stats.exact_fallbacks
-								);
-#else
-								alpha_simplex_double(
-									points,
-									colours,
-									delX,
-									p,
-									simplex_id,
-									verts,
-									cofacet_verts,
-									lazy_to_double
-								);
-#endif
-							}
-						}
-					);
-				});
-			}
-#ifndef NDEBUG
-			for (const auto& stats: thread_local_stats) {
-				total_checks    += stats.total_checks;
-				exact_fallbacks += stats.exact_fallbacks;
-			}
-#endif
-		}
-#ifndef NDEBUG
-		record_fallback_stats(total_checks, exact_fallbacks);
-#endif
-	}
-
-	return delX;
-}
-
-// Create the chromatic Delaunay--Čech filtration (single-threaded).
-template <ArithmeticPrecision Precision>
-auto delaunay_cech(const MatrixXd& points, const vector<Colour>& colours) -> Filtration {
-	Filtration delX(delaunay(points, colours));
-
-	if constexpr (Precision == ArithmeticPrecision::EXACT) {
-		const auto points_exact   = points.template cast<Mpzf>();
-		auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
-		const auto one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
-		auto       to_double      = TypeConverter<cmb::SolutionExactType, double>{};
-		if (delX.dimension() >= 1) {
-			for (Index p = delX.dimension(); p > 1; --p) {
-				vector<Index> verts(static_cast<size_t>(p) + 1);
-				for (const Index simplex_id:
-				     std::views::iota(Index{0}, delX.size_in_dimension(p))) {
-					delX.vertex_idxs_into(p, simplex_id, verts);
-					auto&& [centre, sqRadius, success] =
-						miniball<SolutionPrecision::EXACT>(points_exact(all, verts));
-					assert(success && "Miniball failed.");
-					delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
-				}
-			}
-			// Fast version for dimension 1.
-			array<Index, 2> verts{};
-			for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
-				delX.vertex_idxs_into(1, edge_id, verts);
-				delX.value_at(1, edge_id) = sqrt(to_double(
-					(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
-					 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
-						.squaredNorm() *
-					one_by_four
-				));
-			}
-		}
-	} else {
-#ifndef NDEBUG
-		size_t total_checks    = 0;
-		size_t exact_fallbacks = 0;
-#endif
-		if (delX.dimension() >= 1) {
-			LazyExactToDouble lazy_to_double;
-			for (Index p = delX.dimension(); p > 1; --p) {
-				vector<Index> verts(static_cast<size_t>(p) + 1);
-				for (const Index simplex_id:
-				     std::views::iota(Index{0}, delX.size_in_dimension(p))) {
-					delX.vertex_idxs_into(p, simplex_id, verts);
-#ifndef NDEBUG
-					bool fell_back                      = false;
-					auto&& [centre, sq_radius, success] = miniball<
-						SolutionPrecision::DOUBLE,
-						ComputationPrecision::DOUBLE_WITH_FALLBACK>(
-						points(all, verts),
-						&fell_back,
-						lazy_to_double.ptr_if_ready()
-					);
-					++total_checks;
-					if (fell_back) {
-						++exact_fallbacks;
-					}
-#else
-					auto&& [centre, sq_radius, success] = miniball<
-						SolutionPrecision::DOUBLE,
-						ComputationPrecision::DOUBLE_WITH_FALLBACK>(
-						points(all, verts),
-						nullptr,
-						lazy_to_double.ptr_if_ready()
-					);
-#endif
-					assert(success && "Miniball with exact fallback failed.");
-					delX.value_at(p, simplex_id) = std::sqrt(max(0.0, sq_radius));
-				}
-			}
-			// Fast path for dimension 1 edges.
-			array<Index, 2> verts{};
-			for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
-				delX.vertex_idxs_into(1, edge_id, verts);
-#ifndef NDEBUG
-				bool fell_back = false;
-				delX.value_at(1, edge_id) =
-					edge_half_length_double(points, verts[0], verts[1], lazy_to_double, &fell_back);
-				++total_checks;
-				if (fell_back) {
-					++exact_fallbacks;
-				}
-#else
-				delX.value_at(1, edge_id) =
-					edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
-#endif
-			}
-
-			// Single top-down pass verifying monotonicity and repairing any rare rounding
-			// inversion.
-#ifndef NDEBUG
-			enforce_cech_monotonicity(points, delX, lazy_to_double, exact_fallbacks);
-#else
-			enforce_cech_monotonicity(points, delX, lazy_to_double);
-#endif
-		}
-#ifndef NDEBUG
-		record_fallback_stats(total_checks, exact_fallbacks);
-#endif
-	}
-	return delX;
-}
-
-// Create the chromatic Delaunay--Čech filtration with parallelisation.
-template <ArithmeticPrecision Precision>
-auto delaunay_cech_parallel(
-	const MatrixXd&          points,
-	const vector<Colour>&    colours,
-	const std::optional<int> max_num_threads
-) -> Filtration {
-	if (max_num_threads.has_value() && *max_num_threads <= 0) {
-		throw domain_error("max_num_threads must be positive.");
-	}
-	Filtration delX(delaunay<CGAL::Parallel_tag>(points, colours));
-
-	if constexpr (Precision == ArithmeticPrecision::EXACT) {
-		auto       points_exact   = points.template cast<Mpzf>();
-		auto       points_exact_q = points.template cast<Quotient<Mpzf>>();
-		const auto one_by_four    = Quotient<Mpzf>(1, 4);  // Used for the edge lengths.
-		if (delX.dimension() >= 1) {
-			task_arena arena(
-				constraints{
-					.numa_id              = automatic,
-					.max_concurrency      = max_num_threads.value_or(int{automatic}),
-					.core_type            = automatic,
-					.max_threads_per_core = 1
-				}
-			);
-
-			enumerable_thread_specific<TypeConverter<cmb::SolutionExactType, double>>
-				thread_local_to_double;
-
-			arena.execute([&] -> void {
-				for (Index p = delX.dimension(); p > 1; --p) {
-					const Index num_simplices = delX.size_in_dimension(p);
-					parallel_for(
-						blocked_range<Index>(0, num_simplices, 500),
-						[&](const blocked_range<Index>& r) -> void {
-							auto&&        to_double = thread_local_to_double.local();
+							auto&         lazy_to_double = thread_local_to_double.local();
 							vector<Index> verts(static_cast<size_t>(p) + 1);
 							for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
 								delX.vertex_idxs_into(p, simplex_id, verts);
-								auto&& [centre, sqRadius, success] =
-									miniball<SolutionPrecision::EXACT>(
-										points_exact(all, verts).eval()
-									);
-								assert(success && "Miniball failed.");
-								delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
-							}
-						}
-					);
-				}
-				const Index num_edges = delX.size_in_dimension(1);
-				parallel_for(
-					blocked_range<Index>(0, num_edges, 2000),
-					[&](const blocked_range<Index>& r) -> void {
-						auto&&          to_double = thread_local_to_double.local();
-						array<Index, 2> verts{};
-						for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
-							delX.vertex_idxs_into(1, edge_id, verts);
-							delX.value_at(1, edge_id) = sqrt(to_double(
-								(points_exact_q.col(static_cast<Eigen::Index>(verts[0])).eval() -
-								 points_exact_q.col(static_cast<Eigen::Index>(verts[1])).eval())
-									.squaredNorm() *
-								one_by_four
-							));
-						}
-					}
-				);
-			});
-		}
-	} else {
-#ifndef NDEBUG
-		size_t total_checks    = 0;
-		size_t exact_fallbacks = 0;
-#endif
-		if (delX.dimension() >= 1) {
-			task_arena arena(
-				constraints{
-					.numa_id              = automatic,
-					.max_concurrency      = max_num_threads.value_or(int{automatic}),
-					.core_type            = automatic,
-					.max_threads_per_core = 1
-				}
-			);
-
-			enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
-#ifndef NDEBUG
-			enumerable_thread_specific<LocalFallbackCounter> thread_local_stats;
-#endif
-			arena.execute([&] -> void {
-				for (Index p = delX.dimension(); p > 1; --p) {
-					const Index num_simplices = delX.size_in_dimension(p);
-					parallel_for(
-						blocked_range<Index>(0, num_simplices, 500),
-						[&](const blocked_range<Index>& r) -> void {
-							auto& lazy_to_double = thread_local_to_double.local();
-#ifndef NDEBUG
-							auto& stats = thread_local_stats.local();
-#endif
-							vector<Index> verts(static_cast<size_t>(p) + 1);
-							for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
-								delX.vertex_idxs_into(p, simplex_id, verts);
-#ifndef NDEBUG
-								bool fell_back                      = false;
 								auto&& [centre, sq_radius, success] = miniball<
 									SolutionPrecision::DOUBLE,
 									ComputationPrecision::DOUBLE_WITH_FALLBACK>(
-									points(all, verts).eval(),
-									&fell_back,
-									lazy_to_double.ptr_if_ready()
-								);
-								++stats.total_checks;
-								if (fell_back) {
-									++stats.exact_fallbacks;
-								}
-#else
-								auto&& [centre, sq_radius, success] = miniball<
-									SolutionPrecision::DOUBLE,
-									ComputationPrecision::DOUBLE_WITH_FALLBACK>(
-									points(all, verts).eval(),
+									points(all, verts),
 									nullptr,
 									lazy_to_double.ptr_if_ready()
 								);
-#endif
 								assert(success && "Miniball with exact fallback failed.");
 								delX.value_at(p, simplex_id) = std::sqrt(max(0.0, sq_radius));
 							}
 						}
 					);
-				}
-				const Index num_edges = delX.size_in_dimension(1);
+				});
+			}
+			const Index num_edges = delX.size_in_dimension(1);
+			tg.run([&, num_edges] -> void {
 				parallel_for(
 					blocked_range<Index>(0, num_edges, 2000),
 					[&](const blocked_range<Index>& r) -> void {
-						auto& lazy_to_double = thread_local_to_double.local();
-#ifndef NDEBUG
-						auto& stats = thread_local_stats.local();
-#endif
+						auto&           lazy_to_double = thread_local_to_double.local();
 						array<Index, 2> verts{};
 						for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
 							delX.vertex_idxs_into(1, edge_id, verts);
-#ifndef NDEBUG
-							bool fell_back            = false;
-							delX.value_at(1, edge_id) = edge_half_length_double(
-								points,
-								verts[0],
-								verts[1],
-								lazy_to_double,
-								&fell_back
-							);
-							++stats.total_checks;
-							if (fell_back) {
-								++stats.exact_fallbacks;
-							}
-#else
 							delX.value_at(1, edge_id) =
 								edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
-#endif
 						}
 					}
 				);
 			});
+			tg.wait();
+		});
 
-			// Parallel top-down verification and exact recomputation of any inverted simplices,
-			// with sequential downward propagation per dimension.
-#ifndef NDEBUG
-			enforce_cech_monotonicity_parallel(
-				points,
-				delX,
-				arena,
-				thread_local_to_double,
-				thread_local_stats
-			);
-			for (const auto& stats: thread_local_stats) {
-				total_checks    += stats.total_checks;
-				exact_fallbacks += stats.exact_fallbacks;
-			}
-#else
-			enforce_cech_monotonicity_parallel(points, delX, arena, thread_local_to_double);
-#endif
+		enforce_cech_monotonicity_parallel(
+			points,
+			delX,
+			solve_max_dim,
+			arena,
+			thread_local_to_double
+		);
+		if (delX.dimension() > ambient_dim) {
+			delX.propagate_filt_values(ambient_dim, true);
 		}
-#ifndef NDEBUG
-		record_fallback_stats(total_checks, exact_fallbacks);
-#endif
 	}
 
 	return delX;
 }
 
 // Explicit template instantiations for all public chromatic builders.
-template auto delaunay<CGAL::Sequential_tag>(const MatrixXd&, const vector<Colour>&) -> Filtration;
-template auto delaunay<CGAL::Parallel_tag>(const MatrixXd&, const vector<Colour>&) -> Filtration;
+template auto delaunay<CGAL::Sequential_tag>(const MatrixXd&, span<const Colour>) -> Filtration;
+template auto delaunay<CGAL::Parallel_tag>(const MatrixXd&, span<const Colour>) -> Filtration;
 
-template auto delaunay_rips<ArithmeticPrecision::EXACT>(const MatrixXd&, const vector<Colour>&)
+template auto delaunay_rips<ArithmeticPrecision::EXACT>(const MatrixXd&, span<const Colour>)
 	-> Filtration;
-template auto delaunay_rips<ArithmeticPrecision::DOUBLE>(const MatrixXd&, const vector<Colour>&)
+template auto delaunay_rips<ArithmeticPrecision::DOUBLE>(const MatrixXd&, span<const Colour>)
 	-> Filtration;
 template auto delaunay_rips_parallel<ArithmeticPrecision::EXACT>(
 	const MatrixXd&,
-	const vector<Colour>&,
+	span<const Colour>,
 	const std::optional<int>
 ) -> Filtration;
 template auto delaunay_rips_parallel<ArithmeticPrecision::DOUBLE>(
 	const MatrixXd&,
-	const vector<Colour>&,
+	span<const Colour>,
 	const std::optional<int>
 ) -> Filtration;
 
-template auto alpha<ArithmeticPrecision::EXACT>(const MatrixXd&, const vector<Colour>&)
-	-> Filtration;
-template auto alpha<ArithmeticPrecision::DOUBLE>(const MatrixXd&, const vector<Colour>&)
-	-> Filtration;
+template auto alpha<ArithmeticPrecision::EXACT>(const MatrixXd&, span<const Colour>) -> Filtration;
+template auto alpha<ArithmeticPrecision::DOUBLE>(const MatrixXd&, span<const Colour>) -> Filtration;
 template auto alpha_parallel<ArithmeticPrecision::EXACT>(
 	const MatrixXd&,
-	const vector<Colour>&,
+	span<const Colour>,
 	const std::optional<int>
 ) -> Filtration;
 template auto alpha_parallel<ArithmeticPrecision::DOUBLE>(
 	const MatrixXd&,
-	const vector<Colour>&,
+	span<const Colour>,
 	const std::optional<int>
 ) -> Filtration;
 
-template auto delaunay_cech<ArithmeticPrecision::EXACT>(const MatrixXd&, const vector<Colour>&)
+template auto delaunay_cech<ArithmeticPrecision::EXACT>(const MatrixXd&, span<const Colour>)
 	-> Filtration;
-template auto delaunay_cech<ArithmeticPrecision::DOUBLE>(const MatrixXd&, const vector<Colour>&)
+template auto delaunay_cech<ArithmeticPrecision::DOUBLE>(const MatrixXd&, span<const Colour>)
 	-> Filtration;
 template auto delaunay_cech_parallel<ArithmeticPrecision::EXACT>(
 	const MatrixXd&,
-	const vector<Colour>&,
+	span<const Colour>,
 	const std::optional<int>
 ) -> Filtration;
 template auto delaunay_cech_parallel<ArithmeticPrecision::DOUBLE>(
 	const MatrixXd&,
-	const vector<Colour>&,
+	span<const Colour>,
 	const std::optional<int>
 ) -> Filtration;
 

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <chalc/filtration/filtration.h>
 #include <cstdint>
 #include <optional>
@@ -7,6 +8,7 @@
 #include <pybind11/stl.h>
 #include <pybind11/typing.h>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -26,8 +28,39 @@ using std::out_of_range;
 using std::ranges::adjacent_find;
 using std::ranges::sort;
 using std::runtime_error;
+using std::span;
 using std::to_string;
 using std::vector;
+namespace py = pybind11;
+
+constexpr size_t PY_VERTS_STACK_CAP = 64;
+
+// Owning Python handle to a Filtration instance together with its pinned C++ pointer.
+struct FiltrationSelf {
+	py::object  owner;
+	Filtration* ptr{nullptr};
+};
+
+// Owning Python handle wrapper around non-owning Filtration::Simplex.
+struct PySimplex {
+	py::object  owner;
+	Filtration* filt{nullptr};
+	Index       dim{0};
+	Index       idx{0};
+
+	[[nodiscard]]
+	auto cpp_handle() const noexcept -> Filtration::Simplex {
+		return filt->simplex_unchecked(dim, idx);
+	}
+};
+
+// Owning Python iterator wrapper around Filtration::SimplicesIterator.
+struct PySimplicesIterator {
+	py::object                    owner;
+	Filtration*                   filt{nullptr};
+	Filtration::SimplicesIterator it;
+	Filtration::SimplicesIterator end;
+};
 
 // Convert a signed Python integer to a non-negative Index at the pybind11 boundary,
 // raising ValueError for negative values and RuntimeError for values exceeding Index capacity.
@@ -41,62 +74,152 @@ auto checked_index(const int64_t value, const char* name) -> Index {
 	return static_cast<Index>(value);
 }
 
-auto checked_vertex_vec(const vector<int64_t>& verts) -> vector<Index> {
-	vector<Index> out;
-	out.reserve(verts.size());
-	for (const int64_t v: verts) {
+// Validate, sort once, and pack `verts` into a stack buffer (or `heap_buf` if > 64 vertices)
+// for `add_simplex` and `get_simplex(verts)`.
+auto validate_and_sort_verts(
+	const Filtration&                      self,
+	const vector<int64_t>&                 verts,
+	std::array<Index, PY_VERTS_STACK_CAP>& stack_buf,
+	vector<Index>&                         heap_buf
+) -> span<const Index> {
+	if (verts.empty()) {
+		throw invalid_argument("Vertex sequence cannot be empty.");
+	}
+	if (verts.size() - 1 > static_cast<size_t>(self.max_dimension())) {
+		throw invalid_argument("Vertex sequence is too long.");
+	}
+	Index* out_ptr = stack_buf.data();
+	if (verts.size() > PY_VERTS_STACK_CAP) {
+		heap_buf.resize(verts.size());
+		out_ptr = heap_buf.data();
+	}
+	const span<Index> out(out_ptr, verts.size());
+	const Index       num_verts = self.num_vertices();
+	for (size_t i = 0; i < verts.size(); ++i) {
+		const int64_t v = verts[i];
 		if (v < 0) {
 			throw invalid_argument("Vertex indices must be non-negative.");
 		}
-		if (cmp_greater_equal(v, INVALID_IDX)) {
+		if (cmp_greater_equal(v, num_verts)) {
 			throw invalid_argument(
 				"Vertex sequence must be a subset of {0, ..., num_verts-1} without repetitions."
 			);
 		}
-		out.push_back(static_cast<Index>(v));
+		out[i] = static_cast<Index>(v);
+	}
+	sort(out);
+	if (adjacent_find(out) != out.end()) {
+		throw invalid_argument(
+			"Vertex sequence must be a subset of {0, ..., num_verts-1} without repetitions."
+		);
 	}
 	return out;
 }
 
 auto has_simplex_py_verts(const Filtration& self, const vector<int64_t>& verts) -> bool {
+	// This function does not reuse `validate_and_sort_verts` because it must return
+	// false on some cases where `validate_and_sort_verts` throws an exception.
 	if (verts.empty()) {
 		return false;
 	}
-	vector<int64_t> sorted_verts(verts);
+	std::array<int64_t, PY_VERTS_STACK_CAP> sorted_stack{};
+	vector<int64_t>                         sorted_heap;
+	int64_t*                                sorted_ptr = sorted_stack.data();
+	if (verts.size() > PY_VERTS_STACK_CAP) {
+		sorted_heap.resize(verts.size());
+		sorted_ptr = sorted_heap.data();
+	}
+	const span<int64_t> sorted_verts(sorted_ptr, verts.size());
+	std::ranges::copy(verts, sorted_verts.begin());
 	sort(sorted_verts);
 	if (sorted_verts.front() < 0) {
 		throw invalid_argument("Vertex indices must be non-negative.");
 	}
-	if (adjacent_find(sorted_verts) != sorted_verts.cend()) {
+	if (adjacent_find(sorted_verts) != sorted_verts.end()) {
 		throw invalid_argument("Vertex sequence must not contain repetitions.");
 	}
 	if (sorted_verts.size() - 1 > static_cast<size_t>(self.max_dimension()) ||
 	    cmp_greater_equal(sorted_verts.back(), self.num_vertices())) {
 		return false;
 	}
-	vector<Index> idx_verts;
-	idx_verts.reserve(sorted_verts.size());
-	for (const int64_t v: sorted_verts) {
-		// Safe: 0 <= v < self.num_vertices() < INVALID_IDX.
-		idx_verts.push_back(static_cast<Index>(v));
+
+	std::array<Index, PY_VERTS_STACK_CAP> idx_stack{};
+	vector<Index>                         idx_heap;
+	Index*                                idx_ptr = idx_stack.data();
+	if (sorted_verts.size() > PY_VERTS_STACK_CAP) {
+		idx_heap.resize(sorted_verts.size());
+		idx_ptr = idx_heap.data();
 	}
-	return self.has_simplex(idx_verts);
+	const span<Index> idx_verts(idx_ptr, sorted_verts.size());
+	for (size_t i = 0; i < sorted_verts.size(); ++i) {
+		// Safe: 0 <= sorted_verts[i] < self.num_vertices() < INVALID_IDX.
+		idx_verts[i] = static_cast<Index>(sorted_verts[i]);
+	}
+	return self.find_simplex_sorted_unchecked(idx_verts) != INVALID_IDX;
 }
 }  // namespace
+
+PYBIND11_NAMESPACE_BEGIN(PYBIND11_NAMESPACE)
+PYBIND11_NAMESPACE_BEGIN(detail)
+
+template <> struct type_caster<FiltrationSelf> {
+	PYBIND11_TYPE_CASTER(FiltrationSelf, make_caster<chalc::Filtration>::name);
+
+	auto load(handle src, bool convert) -> bool {
+		make_caster<chalc::Filtration> base;
+		if (!base.load(src, convert)) {
+			return false;
+		}
+		value.owner = reinterpret_borrow<object>(src);
+		value.ptr   = static_cast<chalc::Filtration*>(base);
+		return true;
+	}
+
+	static auto cast(const FiltrationSelf&, return_value_policy, handle) -> handle {
+		return none().release();
+	}
+};
+
+PYBIND11_NAMESPACE_END(detail)
+PYBIND11_NAMESPACE_END(PYBIND11_NAMESPACE)
 
 PYBIND11_MODULE(filtration, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::Colour;
 	using chalc::MAX_NUM_COLOURS;
 	using chalc::standard_simplex;
 	using chalc::Value;
-	namespace py = pybind11;
 
 	m.doc() =
 		"Module containing utilities to store and manipulate abstract filtered simplicial complexes.";
 
 	// Forward declare our classes.
-	py::class_<Filtration>          filtered_complex(m, "Filtration");
-	py::class_<Filtration::Simplex> simplex(m, "Simplex");
+	py::class_<Filtration> filtered_complex(m, "Filtration");
+	py::class_<PySimplex>  simplex(m, "Simplex");
+	py::class_<PySimplicesIterator>(py::handle(), "_SimplicesIterator", py::module_local())
+		.def(
+			"__iter__",
+			[](const py::object& self) -> py::object {
+				return self;
+			},
+			py::pos_only()
+		)
+		.def(
+			"__next__",
+			[](PySimplicesIterator& self) -> PySimplex {
+				if (self.it == self.end) {
+					throw py::stop_iteration();
+				}
+				const auto s = *self.it;
+				++self.it;
+				return PySimplex{
+					.owner = self.owner,
+					.filt  = self.filt,
+					.dim   = s.dimension(),
+					.idx   = s.label(),
+				};
+			},
+			py::pos_only()
+		);
 
 	// Subclass Filtration from Sized, Iterable, and Container.
 	const auto Sized     = py::module_::import("collections.abc").attr("Sized");
@@ -110,7 +233,7 @@ PYBIND11_MODULE(filtration, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	filtered_complex.doc() = R"docstring(Class representing a filtered simplicial complex.
 
 Simplices are grouped by dimension and assigned dense per-dimension IDs
-``0, ..., len(simplices[d]) - 1``. For vertices (``d == 0``), the ID of vertex
+``0, ..., size_in_dimension(d) - 1``. For vertices (``d == 0``), the ID of vertex
 ``v`` is always ``v``. For higher dimensions (``d >= 1``), IDs are arbitrary
 insertion-order indices local to this filtration instance and carry no semantic
 meaning or cross-filtration stability guarantees.
@@ -165,7 +288,10 @@ Raises:
 		.def(
 			"add_simplex",
 			[](Filtration& self, const vector<int64_t>& vertices, const Value filt_value) -> bool {
-				return self.add_simplex(checked_vertex_vec(vertices), filt_value);
+				std::array<Index, PY_VERTS_STACK_CAP> stack_buf{};
+				vector<Index>                         heap_buf;
+				const auto verts = validate_and_sort_verts(self, vertices, stack_buf, heap_buf);
+				return self.add_simplex_sorted_unchecked(verts, filt_value, false).second;
 			},
 			R"docstring(Add a simplex to a filtered simplicial complex.
 
@@ -210,6 +336,30 @@ Raises:
 
 )docstring",
 			py::arg("vertices")
+		)
+		.def(
+			"size_in_dimension",
+			[](const Filtration& self, const int64_t dim) -> Index {
+				if (dim < 0) {
+					throw invalid_argument("Dimension must be non-negative.");
+				}
+				if (cmp_greater(dim, self.max_dimension())) {
+					return 0;
+				}
+				return self.size_in_dimension(static_cast<Index>(dim));
+			},
+			R"docstring(Return the number of simplices of dimension ``dim``.
+
+Dimensions ``> max_dimension`` return ``0``.
+
+Args:
+	dim : Dimension of the simplices to count.
+
+Raises:
+	ValueError: If ``dim < 0``.
+
+)docstring",
+			py::arg("dim")
 		)
 		.def(
 			"has_simplex",
@@ -261,14 +411,19 @@ Raises:
 		)
 		.def(
 			"get_simplex",
-			[](const Filtration& self,
-			   const int64_t     dim,
-			   const int64_t     label) -> Filtration::Simplex {
-				if (dim < 0 || label < 0 || cmp_greater(dim, self.max_dimension()) ||
+			[](const FiltrationSelf& self, const int64_t dim, const int64_t label) -> PySimplex {
+				if (dim < 0 || label < 0 || cmp_greater(dim, self.ptr->max_dimension()) ||
 				    cmp_greater_equal(label, INVALID_IDX)) {
 					throw out_of_range("Simplex (dim, idx) out of range.");
 				}
-				return self.get_simplex(static_cast<Index>(dim), static_cast<Index>(label));
+				const auto s =
+					self.ptr->get_simplex(static_cast<Index>(dim), static_cast<Index>(label));
+				return PySimplex{
+					.owner = self.owner,
+					.filt  = self.ptr,
+					.dim   = s.dimension(),
+					.idx   = s.label(),
+				};
 			},
 			R"docstring(Get a handle to a simplex by its dimension and dense ID.
 
@@ -289,8 +444,21 @@ Raises:
 		)
 		.def(
 			"get_simplex",
-			[](const Filtration& self, const vector<int64_t>& vertices) -> Filtration::Simplex {
-				return self.get_simplex(checked_vertex_vec(vertices));
+			[](const FiltrationSelf& self, const vector<int64_t>& vertices) -> PySimplex {
+				std::array<Index, PY_VERTS_STACK_CAP> stack_buf{};
+				vector<Index>                         heap_buf;
+				const auto                            verts =
+					validate_and_sort_verts(*self.ptr, vertices, stack_buf, heap_buf);
+				const Index id = self.ptr->find_simplex_sorted_unchecked(verts);
+				if (id == INVALID_IDX) {
+					throw out_of_range("Simplex not found in filtration.");
+				}
+				return PySimplex{
+					.owner = self.owner,
+					.filt  = self.ptr,
+					.dim   = static_cast<Index>(verts.size() - 1),
+					.idx   = id,
+				};
 			},
 			R"docstring(Get a handle to a simplex by its vertex labels.
 
@@ -308,8 +476,15 @@ Raises:
 		// Requirements from Iterable
 		.def(
 			"__iter__",
-			[](const Filtration& self) -> py::typing::Iterator<chalc::Filtration::Simplex> {
-				return py::make_iterator(self.simplices_begin(), self.simplices_end());
+			[](const FiltrationSelf& self) -> py::typing::Iterator<PySimplex> {
+				return py::cast(
+					PySimplicesIterator{
+						.owner = self.owner,
+						.filt  = self.ptr,
+						.it    = self.ptr->simplices_begin(),
+						.end   = self.ptr->simplices_end(),
+					}
+				);
 			},
 			R"docstring(Iterate over handles to all simplices in the complex, ordered by dimension.
 
@@ -317,6 +492,48 @@ Within each dimension, iteration follows the arbitrary internal insertion order
 and carries no guarantees. Adding simplices during iteration results in undefined
 behaviour.
 )docstring"
+		)
+		.def(
+			"simplices_in_dimension",
+			[](const FiltrationSelf& self, const int64_t dim) -> py::typing::Iterator<PySimplex> {
+				if (dim < 0) {
+					throw invalid_argument("Dimension must be non-negative.");
+				}
+				if (cmp_greater(dim, self.ptr->dimension())) {
+					const auto end = self.ptr->simplices_end();
+					return py::cast(
+						PySimplicesIterator{
+							.owner = self.owner,
+							.filt  = self.ptr,
+							.it    = end,
+							.end   = end,
+						}
+					);
+				}
+				const auto d = static_cast<Index>(dim);
+				return py::cast(
+					PySimplicesIterator{
+						.owner = self.owner,
+						.filt  = self.ptr,
+						.it    = self.ptr->simplices_begin(d, d),
+						.end   = self.ptr->simplices_end(d),
+					}
+				);
+			},
+			R"docstring(Iterate over handles to all simplices of dimension ``dim``.
+
+Iteration follows the arbitrary internal insertion order within dimension ``dim``
+and carries no guarantees. Dimensions with no simplices yield an empty iterator.
+Adding simplices during iteration results in undefined behaviour.
+
+Args:
+	dim : Dimension of the simplices to iterate over.
+
+Raises:
+	ValueError: If ``dim < 0``.
+
+)docstring",
+			py::arg("dim")
 		)
 		.def_property_readonly(
 			"dimension",
@@ -371,16 +588,24 @@ Args:
 		)
 		.def_property_readonly(
 			"simplices",
-			[](const Filtration& self)
-				-> py::typing::List<py::typing::Dict<Index, Filtration::Simplex>> {
+			[](const FiltrationSelf& self) -> py::typing::List<py::typing::Dict<Index, PySimplex>> {
 				py::list result;
-				for (const size_t d:
-				     std::views::iota(size_t{0}, static_cast<size_t>(self.max_dimension()) + 1)) {
+				for (const size_t d: std::views::iota(
+						 size_t{0},
+						 static_cast<size_t>(self.ptr->max_dimension()) + 1
+					 )) {
 					py::dict   dim_dict;
 					const auto dim = static_cast<Index>(d);
 					for (const Index label:
-					     std::views::iota(Index{0}, self.size_in_dimension(dim))) {
-						dim_dict[py::int_(label)] = py::cast(self.get_simplex(dim, label));
+					     std::views::iota(Index{0}, self.ptr->size_in_dimension(dim))) {
+						dim_dict[py::int_(label)] = py::cast(
+							PySimplex{
+								.owner = self.owner,
+								.filt  = self.ptr,
+								.dim   = dim,
+								.idx   = label,
+							}
+						);
 					}
 					result.append(std::move(dim_dict));
 				}
@@ -390,15 +615,16 @@ Args:
 to the :math:`k`-simplices in the complex.
 
 For ``k == 0``, the key of vertex ``v`` is ``v``. For ``k >= 1``, keys are
-arbitrary dense indices ``0, ..., len(simplices[k]) - 1`` local to this
+arbitrary dense indices ``0, ..., size_in_dimension(k) - 1`` local to this
 filtration instance; they carry no semantic meaning and have no stability
 guarantees across filtrations or insertion orders. To compare simplices
 across filtrations, match by ``simplex.vertices``.
 
 Note:
 	Accessing this property materialises a fresh Python ``list[dict]`` of all
-	simplices. In tight loops, prefer :meth:`get_simplex`, :meth:`has_simplex`,
-	or ``vertices in filtration``.
+	simplices across all dimensions. In tight loops or when inspecting a single
+	dimension, prefer :meth:`simplices_in_dimension`, :meth:`size_in_dimension`,
+	:meth:`get_simplex`, :meth:`has_simplex`, or ``vertices in filtration``.
 
 )docstring"
 		)
@@ -477,21 +703,26 @@ Returns true if each simplex has a filtration value at least as large as each of
 	simplex.doc() =
 		R"docstring(Lightweight handle referencing a simplex in a filtered simplicial complex.
 
-Handles remain valid if new simplices are added to the parent filtration or if
-other Python references to the parent filtration are dropped. Equality (``==``)
-and hashing compare handle identity within the same parent filtration instance.
+Handles hold an owning reference to the parent ``Filtration``, so they remain
+valid if new simplices are added to the parent filtration or if other Python
+references to the parent filtration are dropped. Equality (``==``) and hashing
+compare handle identity within the same parent filtration instance.
 )docstring";
 	simplex
 		.def_property_readonly(
 			"dimension",
-			&Filtration::Simplex::dimension,
+			[](const PySimplex& self) -> Index {
+				return self.dim;
+			},
 			R"docstring(
 			Dimension of the simplex.
 		)docstring"
 		)
 		.def_property_readonly(
 			"label",
-			&Filtration::Simplex::label,
+			[](const PySimplex& self) -> Index {
+				return self.idx;
+			},
 			R"docstring(Dense per-dimension ID of the simplex in its parent filtered complex.
 
 For vertices (dimension 0), this equals the vertex index ``0, ..., N-1``.
@@ -502,13 +733,19 @@ filtration instance with no semantic meaning or stability guarantees.
 		)
 		.def_property_readonly(
 			"vertices",
-			&Filtration::Simplex::vertex_labels,
+			[](const PySimplex& self) -> vector<Index> {
+				return self.cpp_handle().vertex_labels();
+			},
 			"List of (sorted, ascending) vertex labels of the simplex."
 		)
 		.def_property(
 			"filtration_value",
-			&Filtration::Simplex::value,
-			&Filtration::Simplex::set_value,
+			[](const PySimplex& self) -> Value {
+				return self.cpp_handle().value();
+			},
+			[](const PySimplex& self, const Value v) -> void {
+				self.cpp_handle().set_value(v);
+			},
 			R"docstring(Filtration value of the simplex.
 
 If you modify this value, you should call
@@ -519,15 +756,17 @@ from the parent complex to ensure that filtration times remain monotonic.
 		)
 		.def_property_readonly(
 			"colours",
-			&Filtration::Simplex::colours,
+			[](const PySimplex& self) -> vector<Colour> {
+				return self.cpp_handle().colours();
+			},
 			"Set of colours of the vertices of the simplex."
 		)
 		.def(
 			"set_colour",
-			[](Filtration::Simplex& self, const int64_t c) -> void {
-				if (self.dimension() == 0) {
+			[](const PySimplex& self, const int64_t c) -> void {
+				if (self.dim == 0) {
 					if (c >= 0 && cmp_less(c, MAX_NUM_COLOURS)) {
-						self.set_colour(static_cast<Colour>(c));
+						self.cpp_handle().set_colour(static_cast<Colour>(c));
 					} else {
 						throw domain_error("Colour index out of range.");
 					}
@@ -551,24 +790,47 @@ Tip:
 		)
 		.def_property_readonly(
 			"facets",
-			&Filtration::Simplex::facets,
+			[](const PySimplex& self) -> vector<PySimplex> {
+				const auto        cpp_facets = self.cpp_handle().facets();
+				vector<PySimplex> result;
+				result.reserve(cpp_facets.size());
+				for (const auto& f: cpp_facets) {
+					result.push_back(
+						PySimplex{
+							.owner = self.owner,
+							.filt  = self.filt,
+							.dim   = f.dimension(),
+							.idx   = f.label(),
+						}
+					);
+				}
+				return result;
+			},
 			"Read-only list of handles to the facets of the simplex."
 		)
 		.def(
 			"__eq__",
-			[](const Filtration::Simplex& self, const py::object& other) -> py::object {
-				if (!py::isinstance<Filtration::Simplex>(other)) {
+			[](const PySimplex& self, const py::object& other) -> py::object {
+				if (!py::isinstance<PySimplex>(other)) {
 					return py::reinterpret_borrow<py::object>(Py_NotImplemented);
 				}
-				return py::bool_(self == other.cast<const Filtration::Simplex&>());
+				const auto& other_s = other.cast<const PySimplex&>();
+				return py::bool_(
+					self.filt == other_s.filt && self.dim == other_s.dim && self.idx == other_s.idx
+				);
 			}
 		)
-		.def("__hash__", &Filtration::Simplex::handle_hash)
+		.def(
+			"__hash__",
+			[](const PySimplex& self) -> size_t {
+				return self.cpp_handle().handle_hash();
+			}
+		)
 		.def(
 			"__repr__",
-			[](const Filtration::Simplex& self)
+			[](const PySimplex& self)
 				-> std::basic_string<char, std::char_traits<char>, std::allocator<char>> {
-				return "<" + to_string(self.dimension()) + "-simplex>";
+				return "<" + to_string(self.dim) + "-simplex>";
 			}
 		);
 

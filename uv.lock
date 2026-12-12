@@ -334,7 +334,7 @@ wheels = [
 
 [[package]]
 name = "chalc"
-version = "16.0.0"
+version = "17.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },
