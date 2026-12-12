@@ -242,3 +242,41 @@ def test_size_and_simplices_in_dimension() -> None:
 	assert edges[0].vertices == [0, 1]
 	assert edges[0].filtration_value == 1.0
 	assert len(edges[0].facets) == 2
+
+
+def test_vertex_sequence_types_and_overflow() -> None:
+	"""Verify py::sequence vertex inputs, overflow errors, and type rejection."""
+	filtration = ch.filtration.Filtration(5, 2)
+	assert filtration.add_simplex((0, 2, 4), 1.5) is True
+	assert filtration.add_simplex(range(2), 0.5) is True
+	assert filtration.add_simplex(np.array([1, 3], dtype=np.uint8), 0.75) is True  # pyrefly: ignore [bad-argument-type]
+
+	assert (4, 0, 2) in filtration
+	assert range(2) in filtration
+	assert [np.int64(3), np.uint8(1)] in filtration
+	assert np.array([3, 1], dtype=np.int64) in filtration  # pyrefly: ignore [unsupported-operation]
+	assert filtration.has_simplex((0, 2))
+	assert filtration.get_simplex((2, 0, 4)).filtration_value == 1.5
+	assert filtration.get_simplex(np.array([1, 3], dtype=np.uint8)).filtration_value == 0.75  # pyrefly: ignore [bad-argument-type]
+
+	# Integer overflow beyond int64_t raises OverflowError.
+	for huge in [2**63, 2**100, -(2**63) - 1, -(2**100)]:
+		with pytest.raises(OverflowError):
+			filtration.add_simplex([huge], 0.0)
+		with pytest.raises(OverflowError):
+			filtration.get_simplex([huge])
+		with pytest.raises(OverflowError):
+			filtration.has_simplex([huge])
+		with pytest.raises(OverflowError):
+			_ = [huge] in filtration
+
+	# Strings, bytes, and non-integer elements raise TypeError.
+	for bad in ["01", b"01", bytearray(b"01"), [1.5], ["0"], [None]]:
+		with pytest.raises(TypeError):
+			filtration.add_simplex(bad, 0.0)  # pyrefly: ignore [bad-argument-type]
+		with pytest.raises(TypeError):
+			filtration.get_simplex(bad)  # pyrefly: ignore [bad-argument-type]
+		with pytest.raises(TypeError):
+			filtration.has_simplex(bad)  # pyrefly: ignore [bad-argument-type]
+		with pytest.raises(TypeError):
+			_ = bad in filtration  # pyrefly: ignore [unsupported-operation]

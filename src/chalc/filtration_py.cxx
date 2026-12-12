@@ -2,6 +2,7 @@
 #include <array>
 #include <chalc/filtration/filtration.h>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <pybind11/attr.h>
 #include <pybind11/pybind11.h>
@@ -41,6 +42,12 @@ struct FiltrationSelf {
 	Filtration* ptr{nullptr};
 };
 
+// Borrowed Python sequence of vertex labels (rejects str/bytes/bytearray in its type_caster
+// while preserving collections.abc.Sequence[SupportsInt | SupportsIndex] stub signatures).
+struct PyVertexSequence {
+	py::sequence seq;
+};
+
 // Owning Python handle wrapper around non-owning Filtration::Simplex.
 struct PySimplex {
 	py::object  owner;
@@ -74,29 +81,56 @@ auto checked_index(const int64_t value, const char* name) -> Index {
 	return static_cast<Index>(value);
 }
 
+// Convert a single Python vertex label via __index__ to int64_t, raising TypeError for
+// non-integer objects and OverflowError if the integer overflows int64_t.
+auto extract_vertex_int64(const py::handle item) -> int64_t {
+	PyObject* idx_obj = PyNumber_Index(item.ptr());
+	if (idx_obj == nullptr) {
+		throw py::error_already_set();
+	}
+	int             overflow = 0;
+	const long long raw      = PyLong_AsLongLongAndOverflow(idx_obj, &overflow);
+	Py_DECREF(idx_obj);
+	if (overflow != 0) {
+		throw std::overflow_error("Vertex label overflows 64-bit signed integer.");
+	}
+	if (raw == -1 && PyErr_Occurred() != nullptr) {
+		throw py::error_already_set();
+	}
+	if (raw < std::numeric_limits<int64_t>::min() || raw > std::numeric_limits<int64_t>::max()) {
+		throw std::overflow_error("Vertex label overflows 64-bit signed integer.");
+	}
+	return static_cast<int64_t>(raw);
+}
+
 // Validate, sort once, and pack `verts` into a stack buffer (or `heap_buf` if > 64 vertices)
 // for `add_simplex` and `get_simplex(verts)`.
 auto validate_and_sort_verts(
 	const Filtration&                      self,
-	const vector<int64_t>&                 verts,
+	const py::sequence&                    verts,
 	std::array<Index, PY_VERTS_STACK_CAP>& stack_buf,
 	vector<Index>&                         heap_buf
 ) -> span<const Index> {
-	if (verts.empty()) {
+	const size_t n = verts.size();
+	if (n == 0) {
 		throw invalid_argument("Vertex sequence cannot be empty.");
 	}
-	if (verts.size() - 1 > static_cast<size_t>(self.max_dimension())) {
+	if (n - 1 > static_cast<size_t>(self.max_dimension())) {
 		throw invalid_argument("Vertex sequence is too long.");
 	}
 	Index* out_ptr = stack_buf.data();
-	if (verts.size() > PY_VERTS_STACK_CAP) {
-		heap_buf.resize(verts.size());
+	if (n > PY_VERTS_STACK_CAP) {
+		heap_buf.resize(n);
 		out_ptr = heap_buf.data();
 	}
-	const span<Index> out(out_ptr, verts.size());
+	const span<Index> out(out_ptr, n);
 	const Index       num_verts = self.num_vertices();
-	for (size_t i = 0; i < verts.size(); ++i) {
-		const int64_t v = verts[i];
+	size_t            i         = 0;
+	for (const py::handle item: verts) {
+		if (i >= n) {
+			throw runtime_error("Vertex sequence changed size during iteration.");
+		}
+		const int64_t v = extract_vertex_int64(item);
 		if (v < 0) {
 			throw invalid_argument("Vertex indices must be non-negative.");
 		}
@@ -105,7 +139,10 @@ auto validate_and_sort_verts(
 				"Vertex sequence must be a subset of {0, ..., num_verts-1} without repetitions."
 			);
 		}
-		out[i] = static_cast<Index>(v);
+		out[i++] = static_cast<Index>(v);
+	}
+	if (i != n) {
+		throw runtime_error("Vertex sequence changed size during iteration.");
 	}
 	sort(out);
 	if (adjacent_find(out) != out.end()) {
@@ -116,21 +153,32 @@ auto validate_and_sort_verts(
 	return out;
 }
 
-auto has_simplex_py_verts(const Filtration& self, const vector<int64_t>& verts) -> bool {
+auto has_simplex_py_verts(const Filtration& self, const PyVertexSequence& verts_arg) -> bool {
 	// This function does not reuse `validate_and_sort_verts` because it must return
 	// false on some cases where `validate_and_sort_verts` throws an exception.
-	if (verts.empty()) {
+	const py::sequence& verts = verts_arg.seq;
+	const size_t        n     = verts.size();
+	if (n == 0) {
 		return false;
 	}
 	std::array<int64_t, PY_VERTS_STACK_CAP> sorted_stack{};
 	vector<int64_t>                         sorted_heap;
 	int64_t*                                sorted_ptr = sorted_stack.data();
-	if (verts.size() > PY_VERTS_STACK_CAP) {
-		sorted_heap.resize(verts.size());
+	if (n > PY_VERTS_STACK_CAP) {
+		sorted_heap.resize(n);
 		sorted_ptr = sorted_heap.data();
 	}
-	const span<int64_t> sorted_verts(sorted_ptr, verts.size());
-	std::ranges::copy(verts, sorted_verts.begin());
+	const span<int64_t> sorted_verts(sorted_ptr, n);
+	size_t              i = 0;
+	for (const py::handle item: verts) {
+		if (i >= n) {
+			throw runtime_error("Vertex sequence changed size during iteration.");
+		}
+		sorted_verts[i++] = extract_vertex_int64(item);
+	}
+	if (i != n) {
+		throw runtime_error("Vertex sequence changed size during iteration.");
+	}
 	sort(sorted_verts);
 	if (sorted_verts.front() < 0) {
 		throw invalid_argument("Vertex indices must be non-negative.");
@@ -138,7 +186,7 @@ auto has_simplex_py_verts(const Filtration& self, const vector<int64_t>& verts) 
 	if (adjacent_find(sorted_verts) != sorted_verts.end()) {
 		throw invalid_argument("Vertex sequence must not contain repetitions.");
 	}
-	if (sorted_verts.size() - 1 > static_cast<size_t>(self.max_dimension()) ||
+	if (n - 1 > static_cast<size_t>(self.max_dimension()) ||
 	    cmp_greater_equal(sorted_verts.back(), self.num_vertices())) {
 		return false;
 	}
@@ -146,14 +194,14 @@ auto has_simplex_py_verts(const Filtration& self, const vector<int64_t>& verts) 
 	std::array<Index, PY_VERTS_STACK_CAP> idx_stack{};
 	vector<Index>                         idx_heap;
 	Index*                                idx_ptr = idx_stack.data();
-	if (sorted_verts.size() > PY_VERTS_STACK_CAP) {
-		idx_heap.resize(sorted_verts.size());
+	if (n > PY_VERTS_STACK_CAP) {
+		idx_heap.resize(n);
 		idx_ptr = idx_heap.data();
 	}
-	const span<Index> idx_verts(idx_ptr, sorted_verts.size());
-	for (size_t i = 0; i < sorted_verts.size(); ++i) {
-		// Safe: 0 <= sorted_verts[i] < self.num_vertices() < INVALID_IDX.
-		idx_verts[i] = static_cast<Index>(sorted_verts[i]);
+	const span<Index> idx_verts(idx_ptr, n);
+	for (size_t j = 0; j < n; ++j) {
+		// Safe: 0 <= sorted_verts[j] < self.num_vertices() < INVALID_IDX.
+		idx_verts[j] = static_cast<Index>(sorted_verts[j]);
 	}
 	return self.find_simplex_sorted_unchecked(idx_verts) != INVALID_IDX;
 }
@@ -176,6 +224,23 @@ template <> struct type_caster<FiltrationSelf> {
 	}
 
 	static auto cast(const FiltrationSelf&, return_value_policy, handle) -> handle {
+		return none().release();
+	}
+};
+
+template <> struct type_caster<PyVertexSequence> {
+	PYBIND11_TYPE_CASTER(PyVertexSequence, make_caster<std::vector<int64_t>>::name);
+
+	auto load(handle src, bool /*convert*/) -> bool {
+		if (!isinstance<sequence>(src) || isinstance<str>(src) || isinstance<bytes>(src) ||
+		    isinstance<bytearray>(src)) {
+			return false;
+		}
+		value.seq = reinterpret_borrow<sequence>(src);
+		return true;
+	}
+
+	static auto cast(const PyVertexSequence&, return_value_policy, handle) -> handle {
 		return none().release();
 	}
 };
@@ -287,10 +352,10 @@ Raises:
 		)
 		.def(
 			"add_simplex",
-			[](Filtration& self, const vector<int64_t>& vertices, const Value filt_value) -> bool {
+			[](Filtration& self, const PyVertexSequence& vertices, const Value filt_value) -> bool {
 				std::array<Index, PY_VERTS_STACK_CAP> stack_buf{};
 				vector<Index>                         heap_buf;
-				const auto verts = validate_and_sort_verts(self, vertices, stack_buf, heap_buf);
+				const auto verts = validate_and_sort_verts(self, vertices.seq, stack_buf, heap_buf);
 				return self.add_simplex_sorted_unchecked(verts, filt_value, false).second;
 			},
 			R"docstring(Add a simplex to a filtered simplicial complex.
@@ -444,11 +509,11 @@ Raises:
 		)
 		.def(
 			"get_simplex",
-			[](const FiltrationSelf& self, const vector<int64_t>& vertices) -> PySimplex {
+			[](const FiltrationSelf& self, const PyVertexSequence& vertices) -> PySimplex {
 				std::array<Index, PY_VERTS_STACK_CAP> stack_buf{};
 				vector<Index>                         heap_buf;
 				const auto                            verts =
-					validate_and_sort_verts(*self.ptr, vertices, stack_buf, heap_buf);
+					validate_and_sort_verts(*self.ptr, vertices.seq, stack_buf, heap_buf);
 				const Index id = self.ptr->find_simplex_sorted_unchecked(verts);
 				if (id == INVALID_IDX) {
 					throw out_of_range("Simplex not found in filtration.");
