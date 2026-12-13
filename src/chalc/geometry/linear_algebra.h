@@ -4,6 +4,7 @@
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <optional>
 #include <utility>
 
@@ -67,36 +68,41 @@ template <int Dim> struct Circumcenter2VecResult {
 	double                        barycentric_2{0.0};
 };
 
+// Rotate a 2D vector counter-clockwise by 90 degrees: (x, y) -> (-y, x).
+[[nodiscard]]
+inline auto perp_2d(const Eigen::Vector2d& vec) noexcept -> Eigen::Vector2d {
+	return {-vec.y(), vec.x()};
+}
+
 // Solve a 2x2 symmetric positive-definite Gram system:
 //
-//     [ gram_11  gram_12 ] [ coeff_1 ]   [ rhs_1 ]
-//     [ gram_12  gram_22 ] [ coeff_2 ] = [ rhs_2 ]
+//     gram * coeffs = rhs
 //
 // using Cramer's rule guarded by a scale-invariant condition-number check.
 //
-// The largest eigenvalue of the symmetric 2x2 matrix is
-//     lambda_max = 0.5 * (gram_11 + gram_22 + hypot(gram_11 - gram_22, 2 * gram_12)).
-// Requiring det = gram_11 * gram_22 - gram_12^2 > det_tol * lambda_max^2 is
-// equivalent to requiring lambda_min / lambda_max > det_tol (invariant under
-// uniform rescaling of the point cloud).
+// The largest eigenvalue of the symmetric 2x2 matrix `gram` is
+//     lambda_max = 0.5 * (g11 + g22 + hypot(g11 - g22, 2 * g12)).
+// Requiring det = g11 * g22 - g12^2 > det_tol * lambda_max^2 is equivalent to
+// requiring lambda_min / lambda_max > det_tol (invariant under uniform
+// rescaling of the point cloud).
 //
 // Parameters:
-//   gram_11, gram_12, gram_22: entries of the symmetric 2x2 Gram matrix.
-//   rhs_1, rhs_2:              right-hand side entries.
-//   det_tol:                   minimum allowed ratio det / lambda_max^2.
+//   gram:    2x2 symmetric Gram matrix.
+//   rhs:     right-hand side vector in R^2.
+//   det_tol: minimum allowed ratio det / lambda_max^2.
 //
-// Returns {coeff_1, coeff_2} if well-conditioned and finite, or std::nullopt
+// Returns `coeffs` in R^2 if well-conditioned and finite, or std::nullopt
 // otherwise.
 [[nodiscard]]
 inline auto solve_gram_2x2(
-	const double gram_11,
-	const double gram_12,
-	const double gram_22,
-	const double rhs_1,
-	const double rhs_2,
-	const double det_tol = GRAM_DET_TOL
-) noexcept -> std::optional<std::pair<double, double>> {
-	const double det = gram_11 * gram_22 - gram_12 * gram_12;
+	const Eigen::Matrix2d& gram,
+	const Eigen::Vector2d& rhs,
+	const double           det_tol = GRAM_DET_TOL
+) noexcept -> std::optional<Eigen::Vector2d> {
+	const double gram_11 = gram(0, 0);
+	const double gram_12 = gram(0, 1);
+	const double gram_22 = gram(1, 1);
+	const double det     = gram_11 * gram_22 - gram_12 * gram_12;
 	const double lambda_max =
 		0.5 * (gram_11 + gram_22 + std::hypot(gram_11 - gram_22, 2.0 * gram_12));
 	if (!std::isfinite(det) || !std::isfinite(lambda_max) || !(lambda_max > 0.0) ||
@@ -104,57 +110,55 @@ inline auto solve_gram_2x2(
 		return std::nullopt;
 	}
 
-	const double coeff_1 = (gram_22 * rhs_1 - gram_12 * rhs_2) / det;
-	const double coeff_2 = (-gram_12 * rhs_1 + gram_11 * rhs_2) / det;
-	if (!std::isfinite(coeff_1) || !std::isfinite(coeff_2)) {
+	const Eigen::Vector2d coeffs(
+		(gram_22 * rhs[0] - gram_12 * rhs[1]) / det,
+		(-gram_12 * rhs[0] + gram_11 * rhs[1]) / det
+	);
+	if (!coeffs.allFinite()) {
 		return std::nullopt;
 	}
-	return std::make_pair(coeff_1, coeff_2);
+	return coeffs;
 }
 
-// Solve a 2x2 row-equilibrated linear system whose rows have unit Euclidean
-// norm:
-//     unit_row_0^T * x = rhs_0
-//     unit_row_1^T * x = rhs_1
+// Solve a 2x2 row-equilibrated linear system
+//     unit_rows * x = rhs
+// where both rows of `unit_rows` have unit Euclidean norm.
 //
 // For two unit-norm rows in R^2, |det| = |sin(theta)| = sigma_1 * sigma_2 with
 // sigma_1 <= sqrt(2), so requiring |det| > det_tol guarantees a condition
 // number bounded by 2 / det_tol. After computing x via Cramer's rule, the
-// relative residual ||U * x - rhs||_2 is verified against
+// relative residual ||unit_rows * x - rhs||_2 is verified against
 // MINIBALL_RESIDUAL_TOL.
 //
 // Parameters:
-//   unit_row_0, unit_row_1: unit-norm row vectors in R^2.
-//   rhs_0, rhs_1:           corresponding right-hand side scalars.
-//   det_tol:                minimum acceptable |det|.
+//   unit_rows: 2x2 matrix whose rows each have Euclidean norm 1.
+//   rhs:       right-hand side vector in R^2.
+//   det_tol:   minimum acceptable |det(unit_rows)|.
 //
 // Returns the certified solution vector x in R^2, or std::nullopt if the system
 // is nearly singular, non-finite, or fails the residual check.
 [[nodiscard]]
 inline auto solve_2x2_unit_rows(
-	const Eigen::Vector2d& unit_row_0,
-	const Eigen::Vector2d& unit_row_1,
-	const double           rhs_0,
-	const double           rhs_1,
+	const Eigen::Matrix2d& unit_rows,
+	const Eigen::Vector2d& rhs,
 	const double           det_tol = UNIT_SYSTEM_DET_TOL
 ) noexcept -> std::optional<Eigen::Vector2d> {
-	const double det = unit_row_0[0] * unit_row_1[1] - unit_row_0[1] * unit_row_1[0];
+	const double det = unit_rows(0, 0) * unit_rows(1, 1) - unit_rows(0, 1) * unit_rows(1, 0);
 	if (!std::isfinite(det) || std::abs(det) <= det_tol) {
 		return std::nullopt;
 	}
 
 	const Eigen::Vector2d solution(
-		(rhs_0 * unit_row_1[1] - unit_row_0[1] * rhs_1) / det,
-		(unit_row_0[0] * rhs_1 - rhs_0 * unit_row_1[0]) / det
+		(rhs[0] * unit_rows(1, 1) - unit_rows(0, 1) * rhs[1]) / det,
+		(unit_rows(0, 0) * rhs[1] - rhs[0] * unit_rows(1, 0)) / det
 	);
 	if (!solution.allFinite()) {
 		return std::nullopt;
 	}
 
-	const double residual_norm =
-		std::hypot(unit_row_0.dot(solution) - rhs_0, unit_row_1.dot(solution) - rhs_1);
+	const double residual_norm = (unit_rows * solution - rhs).norm();
 	const double residual_scale =
-		std::sqrt(2.0) * solution.norm() + std::hypot(rhs_0, rhs_1) + SCALE_ABS_PAD;
+		std::numbers::sqrt2 * solution.norm() + rhs.norm() + SCALE_ABS_PAD;
 	if (!std::isfinite(residual_norm) || residual_norm > MINIBALL_RESIDUAL_TOL * residual_scale) {
 		return std::nullopt;
 	}
@@ -206,8 +210,9 @@ inline auto solve_3x3_unit_rows(
 		return std::nullopt;
 	}
 
-	const double residual_norm  = (unit_rows * solution - rhs).norm();
-	const double residual_scale = std::sqrt(3.0) * solution.norm() + rhs.norm() + SCALE_ABS_PAD;
+	const double residual_norm = (unit_rows * solution - rhs).norm();
+	const double residual_scale =
+		std::numbers::sqrt3 * solution.norm() + rhs.norm() + SCALE_ABS_PAD;
 	if (!std::isfinite(residual_norm) || residual_norm > MINIBALL_RESIDUAL_TOL * residual_scale) {
 		return std::nullopt;
 	}
@@ -368,7 +373,7 @@ inline auto unit_bisector_hyperplane(
 	return std::make_pair(unit_normal, offset);
 }
 
-// Invoke `visitor(px, py)` on each intersection point of two 2D circles
+// Invoke `visitor(point)` on each intersection point of two 2D circles
 // S(center_0, radius_0) and S(center_1, radius_1).
 //
 // Short-circuits and returns true as soon as `visitor` returns true (allowing
@@ -377,28 +382,25 @@ inline auto unit_bisector_hyperplane(
 // transverse intersections).
 //
 // Parameters:
-//   center_0_x, center_0_y, radius_0: center and radius of the first circle.
-//   center_1_x, center_1_y, radius_1: center and radius of the second circle.
-//   geom_tol:  relative geometric tolerance for tangency / overlap checks.
-//   min_scale: positive length floor preventing division by zero.
-//   visitor:   callable bool(double px, double py).
+//   center_0, radius_0: center and radius of the first circle.
+//   center_1, radius_1: center and radius of the second circle.
+//   geom_tol:           relative geometric tolerance for tangency / overlap checks.
+//   min_scale:          positive length floor preventing division by zero.
+//   visitor:            callable bool(const Eigen::Vector2d& point).
 template <typename Visitor>
 inline auto for_each_circle_intersection_2d(
-	const double   center_0_x,
-	const double   center_0_y,
-	const double   radius_0,
-	const double   center_1_x,
-	const double   center_1_y,
-	const double   radius_1,
-	const double   geom_tol,
-	const double   min_scale,
-	const Visitor& visitor
+	const Eigen::Vector2d& center_0,
+	const double           radius_0,
+	const Eigen::Vector2d& center_1,
+	const double           radius_1,
+	const double           geom_tol,
+	const double           min_scale,
+	const Visitor&         visitor
 ) -> bool {
-	const double delta_x     = center_1_x - center_0_x;
-	const double delta_y     = center_1_y - center_0_y;
-	const double center_dist = std::hypot(delta_x, delta_y);
-	const double radius_sum  = radius_0 + radius_1;
-	const double radius_diff = std::abs(radius_0 - radius_1);
+	const Eigen::Vector2d delta       = center_1 - center_0;
+	const double          center_dist = delta.norm();
+	const double          radius_sum  = radius_0 + radius_1;
+	const double          radius_diff = std::abs(radius_0 - radius_1);
 
 	// Concentric circles, separated circles, or strictly nested circles have no
 	// transverse boundary crossings.
@@ -415,21 +417,18 @@ inline auto for_each_circle_intersection_2d(
 	const double r0_sq = radius_0 * radius_0;
 	const double chord_offset =
 		(r0_sq - radius_1 * radius_1 + center_dist * center_dist) / (2.0 * center_dist);
-	const double offset_sq     = chord_offset * chord_offset;
-	const double half_chord_sq = r0_sq - offset_sq;
-	const double foot_x        = center_0_x + (chord_offset / center_dist) * delta_x;
-	const double foot_y        = center_0_y + (chord_offset / center_dist) * delta_y;
+	const double          offset_sq     = chord_offset * chord_offset;
+	const double          half_chord_sq = r0_sq - offset_sq;
+	const Eigen::Vector2d foot          = center_0 + (chord_offset / center_dist) * delta;
 
 	// Tangent (or nearly tangent) circles meet at the single radical foot.
 	if (half_chord_sq <= geom_tol * std::max(r0_sq, offset_sq)) {
-		return visitor(foot_x, foot_y);
+		return visitor(foot);
 	}
 
 	// Transverse intersection: step +/- half_chord perpendicular to the centerline.
-	const double perp_scale = std::sqrt(half_chord_sq) / center_dist;
-	const double perp_x     = -delta_y * perp_scale;
-	const double perp_y     = delta_x * perp_scale;
-	return visitor(foot_x + perp_x, foot_y + perp_y) || visitor(foot_x - perp_x, foot_y - perp_y);
+	const Eigen::Vector2d perp = (std::sqrt(half_chord_sq) / center_dist) * perp_2d(delta);
+	return visitor(foot + perp) || visitor(foot - perp);
 }
 
 }  // namespace chalc::geometry

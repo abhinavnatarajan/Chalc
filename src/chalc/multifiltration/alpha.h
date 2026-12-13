@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace chalc::multifiltration {
@@ -23,14 +24,18 @@ inline constexpr double RANK_TOL = 1e-10;
 // Affine subspace parameterization shared with `chalc::geometry`.
 using chalc::geometry::AffineSubspaceSolution;
 
+// Row-major matrix of 2D vectors (N x 2), storing each 2D row contiguously so
+// row lookups load directly without stride overhead.
+using MatrixX2RowMajor = Eigen::Matrix<double, Eigen::Dynamic, 2, Eigen::RowMajor>;
+
 // Result of pruning a 2D convex polygon {u in R^2 : normals * u <= rhs}:
 //   - `normals` (num_active x 2) and `rhs` (num_active): active non-redundant
 //     unit-normal halfplanes supporting an edge or ray of the polygon.
 //   - `vertices` (num_verts x 2): deduplicated finite vertices of the polygon.
 struct Halfplane2DResult {
-	Eigen::MatrixXd normals;
-	Eigen::VectorXd rhs;
-	Eigen::MatrixXd vertices;
+	MatrixX2RowMajor normals;
+	Eigen::VectorXd  rhs;
+	MatrixX2RowMajor vertices;
 };
 
 // Solve the affine equality subspace {y in R^d : eq_a * y = eq_b} with
@@ -110,41 +115,44 @@ struct AlphaEdgeCurve2D {
 	double              scale{1.0};
 };
 
-// Anchor-shifted, affine-subspace-reduced representation of a simplex's
-// chromatic Voronoi intersection polyhedron
-//     P(sigma) = \bigcap_{c in mu(sigma)} \bigcap_{v in sigma_c} Vor_c(v).
-//
-// Coordinates are shifted by `anchor = x_{v_0}` (where v_0 is the first
-// representative vertex) to prevent far-from-origin cancellation. Depending on
-// the intrinsic affine dimension `aff_dim = ambient_dim - rank(eq_a)`:
-//   - aff_dim == 0: unique point `point` (or std::nullopt if P(sigma) is empty).
-//   - aff_dim == 1: 1D line segment/ray `line_origin + s * line_dir` clipped to
-//     `s in [s_min, s_max]`.
-//   - aff_dim == 2: 2D convex polygon in orthonormal plane coordinates with
-//     projected representative centers `local_centers` (2 x m), squared
-//     orthogonal heights `perp_dist_sq` (m), pruned halfplanes `(normals, rhs)`,
-//     finite `vertices`, and (for 2-colour simplices) a precomputed `edge_curve`.
-//   - aff_dim >= 3: raw anchor-shifted linear constraints `(eq_a, eq_b, ineq_a,
-//     ineq_b)` passed to NLopt SLSQP (`_solver.h`).
-struct AlphaPolyhedron {
-	int                                   aff_dim{0};
-	std::vector<std::pair<Colour, Index>> colour_reps;
-	Eigen::VectorXd                       anchor;
-	std::optional<Eigen::VectorXd>        point;          // aff_dim == 0
-	Eigen::VectorXd                       line_origin;    // aff_dim == 1
-	Eigen::VectorXd                       line_dir;       // aff_dim == 1
-	double                                s_min{0.0};     // aff_dim == 1
-	double                                s_max{0.0};     // aff_dim == 1
-	Eigen::MatrixXd                       local_centers;  // aff_dim == 2, shape (2, m)
-	Eigen::VectorXd                       perp_dist_sq;   // aff_dim == 2, length m
-	Eigen::MatrixXd                       normals;        // aff_dim == 2, shape (H, 2)
-	Eigen::VectorXd                       rhs;            // aff_dim == 2, length H
-	Eigen::MatrixXd                       vertices;       // aff_dim == 2, shape (V, 2)
-	std::optional<AlphaEdgeCurve2D>       edge_curve;     // aff_dim == 2, 2-colour
-	Eigen::MatrixXd                       eq_a;           // aff_dim >= 3
-	Eigen::VectorXd                       eq_b;           // aff_dim >= 3
-	Eigen::MatrixXd                       ineq_a;         // aff_dim >= 3
-	Eigen::VectorXd                       ineq_b;         // aff_dim >= 3
+// Intrinsic 0D Voronoi polyhedron payload: either a unique anchor-shifted
+// intersection point, or std::nullopt when P(sigma) is empty.
+struct PointPolyData {
+	std::optional<Eigen::VectorXd> point;
+};
+
+// Intrinsic 1D Voronoi polyhedron payload: clipped line segment or ray
+// `origin + s * direction` for `s in [s_min, s_max]` with unit `direction`.
+struct LinePolyData {
+	Eigen::VectorXd origin;
+	Eigen::VectorXd direction;
+	double          s_min{0.0};
+	double          s_max{0.0};
+};
+
+// Intrinsic 2D Voronoi polyhedron payload: convex polygon in orthonormal plane
+// coordinates, with projected representative centers `local_centers` (2 x m),
+// squared orthogonal heights `perp_dist_sq` (m), pruned unit-normal halfplanes
+// `(normals, rhs)`, deduplicated finite `vertices`, and (for 2-colour simplices)
+// a precomputed `AlphaEdgeCurve2D` held behind `std::unique_ptr` so non-2-colour
+// and non-2D polyhedra do not carry its ~200-byte footprint.
+struct PlanePolyData {
+	Eigen::Matrix2Xd                  local_centers;  // shape (2, m)
+	Eigen::VectorXd                   perp_dist_sq;   // length m
+	MatrixX2RowMajor                  normals;        // shape (H, 2)
+	Eigen::VectorXd                   rhs;            // length H
+	MatrixX2RowMajor                  vertices;       // shape (V, 2)
+	std::unique_ptr<AlphaEdgeCurve2D> edge_curve;     // non-null iff 2-colour
+};
+
+// Intrinsic >= 3D Voronoi polyhedron payload: raw anchor-shifted linear
+// constraints `(eq_a, eq_b, ineq_a, ineq_b)` passed to NLopt SLSQP.
+struct GeneralPolyData {
+	int             aff_dim{3};
+	Eigen::MatrixXd eq_a;
+	Eigen::VectorXd eq_b;
+	Eigen::MatrixXd ineq_a;
+	Eigen::VectorXd ineq_b;
 
 	// Return a non-owning `LinearConstraints` view of `(eq_a, eq_b, ineq_a, ineq_b)`
 	// for passing into NLopt SLSQP helpers.
@@ -156,6 +164,41 @@ struct AlphaPolyhedron {
 			.ineq_a = ineq_a.rows() > 0 ? &ineq_a : nullptr,
 			.ineq_b = ineq_b.size() > 0 ? &ineq_b : nullptr,
 		};
+	}
+};
+
+// Anchor-shifted, affine-subspace-reduced representation of a simplex's
+// chromatic Voronoi intersection polyhedron
+//     P(sigma) = \bigcap_{c in mu(sigma)} \bigcap_{v in sigma_c} Vor_c(v).
+//
+// Coordinates are shifted by `anchor = x_{v_0}` (where v_0 is the first
+// representative vertex) to prevent far-from-origin cancellation. The active
+// alternative of `data` selects the exact layout for the intrinsic affine
+// dimension `aff_dim = ambient_dim - rank(eq_a)`:
+//   - `PointPolyData`   (aff_dim == 0)
+//   - `LinePolyData`    (aff_dim == 1)
+//   - `PlanePolyData`   (aff_dim == 2)
+//   - `GeneralPolyData` (aff_dim >= 3)
+struct AlphaPolyhedron {
+	using Payload = std::variant<PointPolyData, LinePolyData, PlanePolyData, GeneralPolyData>;
+
+	std::vector<std::pair<Colour, Index>> colour_reps;
+	Eigen::VectorXd                       anchor;
+	Payload                               data{PointPolyData{}};
+
+	// Return the intrinsic affine dimension of P(sigma) (0, 1, 2, or >= 3).
+	[[nodiscard]]
+	auto aff_dim() const noexcept -> int {
+		if (std::holds_alternative<PointPolyData>(data)) {
+			return 0;
+		}
+		if (std::holds_alternative<LinePolyData>(data)) {
+			return 1;
+		}
+		if (std::holds_alternative<PlanePolyData>(data)) {
+			return 2;
+		}
+		return std::get<GeneralPolyData>(data).aff_dim;
 	}
 };
 
@@ -300,6 +343,7 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		const Eigen::Ref<const Eigen::VectorXd>& axis_0,
 		const Eigen::Ref<const Eigen::VectorXd>& axis_1,
 		const AlphaPolyhedron&                   poly,
+		const GeneralPolyData&                   general,
 		double                                   diagonal_birth
 	) const -> std::vector<GridTuple>;
 

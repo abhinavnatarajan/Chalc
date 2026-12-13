@@ -9,7 +9,6 @@
 #include <chalc/geometry/linear_algebra.h>
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -75,8 +74,7 @@ inline auto solve_affine_subspace_closed_form(
 		Eigen::MatrixXd       nullspace_basis;
 		if (ambient_dim == 2) {
 			nullspace_basis.resize(2, 1);
-			nullspace_basis(0, 0) = -unit_normal[1];
-			nullspace_basis(1, 0) = unit_normal[0];
+			nullspace_basis.col(0) = perp_2d(Eigen::Vector2d(unit_normal));
 		} else {
 			// Pick the standard basis vector least aligned with `unit_normal`
 			// so the cross product has norm >= sqrt(2/3) and never degenerates.
@@ -101,10 +99,9 @@ inline auto solve_affine_subspace_closed_form(
 
 	// 2 equality constraints in 2D -> unique point when non-parallel.
 	if (num_rows == 2 && ambient_dim == 2) {
-		const Eigen::Vector2d normal_0 = eq_a.row(0).transpose();
-		const Eigen::Vector2d normal_1 = eq_a.row(1).transpose();
-		const auto            solved =
-			solve_2x2_unit_rows(normal_0, normal_1, eq_b[0], eq_b[1], linear_det_tol);
+		const Eigen::Matrix2d unit_rows = eq_a;
+		const Eigen::Vector2d rhs       = eq_b;
+		const auto            solved    = solve_2x2_unit_rows(unit_rows, rhs, linear_det_tol);
 		if (solved.has_value()) {
 			return AffineSubspaceSolution{.rank = 2, .y0 = *solved, .q_basis = std::nullopt};
 		}
@@ -405,19 +402,19 @@ inline auto solve_weighted_miniball_3pts_on_plane_3d(
 
 	// KKT certificate: `center` must lie strictly inside conv(p_0, p_1, p_2).
 	const Eigen::Vector3d offset_from_0 = center - projected_pts[0];
-	const auto            barycentric   = solve_gram_2x2(
-		edge_01.squaredNorm(),
-		edge_01.dot(edge_02),
-		edge_02.squaredNorm(),
-		offset_from_0.dot(edge_01),
-		offset_from_0.dot(edge_02),
-		GRAM_DET_TOL
-	);
+	const double          edge_dot      = edge_01.dot(edge_02);
+	Eigen::Matrix2d       gram;
+	gram(0, 0) = edge_01.squaredNorm();
+	gram(0, 1) = gram(1, 0) = edge_dot;
+	gram(1, 1)              = edge_02.squaredNorm();
+	const Eigen::Vector2d gram_rhs(offset_from_0.dot(edge_01), offset_from_0.dot(edge_02));
+	const auto            barycentric = solve_gram_2x2(gram, gram_rhs, GRAM_DET_TOL);
 	if (!barycentric.has_value()) {
 		return std::nullopt;
 	}
-	const auto [weight_1, weight_2] = *barycentric;
-	const double weight_0           = 1.0 - weight_1 - weight_2;
+	const double weight_1 = (*barycentric)[0];
+	const double weight_2 = (*barycentric)[1];
+	const double weight_0 = 1.0 - weight_1 - weight_2;
 	if (std::min({weight_0, weight_1, weight_2}) > MINIBALL_AMBIGUITY_TOL) {
 		return std::make_pair(center, val_0);
 	}
@@ -464,7 +461,7 @@ inline auto solve_alpha_constrained_miniball_double(
 	using VecD = Eigen::Matrix<double, Dim, 1>;
 
 	const Eigen::Index num_pts     = shifted_pts.cols();
-	const size_t       num_colours = static_cast<size_t>(std::popcount(active_colour_mask));
+	const auto         num_colours = static_cast<size_t>(std::popcount(active_colour_mask));
 	const Eigen::Index num_eq_rows = num_pts - static_cast<Eigen::Index>(num_colours);
 
 	// Branch 1: No equality constraints (every vertex has a distinct colour).
@@ -599,13 +596,11 @@ inline auto solve_alpha_constrained_miniball_double(
 		if (num_eq_rows == Dim) {
 			VecD center;
 			if constexpr (Dim == 2) {
-				const auto solved = solve_2x2_unit_rows(
-					bisector_normals[0],
-					bisector_normals[1],
-					bisector_offsets[0],
-					bisector_offsets[1],
-					UNIT_SYSTEM_DET_TOL
-				);
+				Eigen::Matrix2d unit_rows;
+				unit_rows.row(0) = bisector_normals[0].transpose();
+				unit_rows.row(1) = bisector_normals[1].transpose();
+				const Eigen::Vector2d rhs(bisector_offsets[0], bisector_offsets[1]);
+				const auto solved = solve_2x2_unit_rows(unit_rows, rhs, UNIT_SYSTEM_DET_TOL);
 				if (!solved.has_value()) {
 					return std::nullopt;
 				}
@@ -639,7 +634,7 @@ inline auto solve_alpha_constrained_miniball_double(
 			VecD line_dir;
 			if constexpr (Dim == 2) {
 				line_origin = bisector_offsets[0] * bisector_normals[0];
-				line_dir    = Eigen::Vector2d(-bisector_normals[0][1], bisector_normals[0][0]);
+				line_dir    = perp_2d(bisector_normals[0]);
 			} else {
 				const double normal_dot = bisector_normals[0].dot(bisector_normals[1]);
 				const double gram_det   = (1.0 - normal_dot) * (1.0 + normal_dot);

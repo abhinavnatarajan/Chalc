@@ -566,9 +566,9 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 					return std::nullopt;
 				}
 				return std::make_tuple(
-					std::move(polygon->normals),
+					Eigen::MatrixXd(polygon->normals),
 					std::move(polygon->rhs),
-					std::move(polygon->vertices)
+					Eigen::MatrixXd(polygon->vertices)
 				);
 			},
 			py::arg("normals"),

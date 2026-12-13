@@ -62,7 +62,7 @@ auto pick_orthogonal_unit_direction(
 // local coordinates where:
 //   - center_a sits at (0, 0),
 //   - center_b sits at (center_dist, 0) with center_dist > 0,
-//   - target sits at (target_x, target_y) with distances `dist_to_a` and
+//   - `target` sits at (target.x(), target.y()) with distances `dist_to_a` and
 //     `dist_to_b` to the two centers.
 //
 // Evaluates all KKT candidates of the 2-disk lens:
@@ -73,13 +73,12 @@ auto pick_orthogonal_unit_direction(
 //     circular arc whenever the projected point lies inside the other disk.
 [[nodiscard]]
 auto two_ball_dist_local_2d(
-	const double center_dist,
-	const double target_x,
-	const double target_y,
-	const double dist_to_a,
-	const double dist_to_b,
-	const double radius_a,
-	const double radius_b
+	const double           center_dist,
+	const Eigen::Vector2d& target,
+	const double           dist_to_a,
+	const double           dist_to_b,
+	const double           radius_a,
+	const double           radius_b
 ) noexcept -> double {
 	constexpr double inf = std::numeric_limits<double>::infinity();
 	if (!(radius_a > 0.0 && radius_b > 0.0 &&
@@ -101,31 +100,30 @@ auto two_ball_dist_local_2d(
 	}
 
 	if (!b_inside_a && !a_inside_b) {
+		const Eigen::Vector2d center_b(center_dist, 0.0);
+
 		// Lens corners on S_a \cap S_b lie at (chord_x, +/- chord_h).
 		const double chord_x =
 			(radius_a * radius_a - radius_b * radius_b + center_dist * center_dist) /
 			(2.0 * center_dist);
 		const double chord_h = std::sqrt(std::max(0.0, radius_a * radius_a - chord_x * chord_x));
-		const double corner_dist = std::min(
-			std::hypot(target_x - chord_x, target_y - chord_h),
-			std::hypot(target_x - chord_x, target_y + chord_h)
-		);
-		best_dist = std::min(best_dist, corner_dist);
+		const Eigen::Vector2d corner_pos(chord_x, chord_h);
+		const Eigen::Vector2d corner_neg(chord_x, -chord_h);
+		best_dist =
+			std::min({best_dist, (target - corner_pos).norm(), (target - corner_neg).norm()});
 
 		// Radial projection onto S_a (valid if inside D_b).
 		if (dist_to_a > GEOM_TOL * center_dist) {
-			const double proj_x = radius_a * (target_x / dist_to_a);
-			const double proj_y = radius_a * (target_y / dist_to_a);
-			if (std::hypot(proj_x - center_dist, proj_y) <= radius_b * (1.0 + GEOM_TOL)) {
+			const Eigen::Vector2d proj = (radius_a / dist_to_a) * target;
+			if ((proj - center_b).norm() <= radius_b * (1.0 + GEOM_TOL)) {
 				best_dist = std::min(best_dist, std::abs(dist_to_a - radius_a));
 			}
 		}
 
 		// Radial projection onto S_b (valid if inside D_a).
 		if (dist_to_b > GEOM_TOL * center_dist) {
-			const double proj_x = center_dist + radius_b * ((target_x - center_dist) / dist_to_b);
-			const double proj_y = radius_b * (target_y / dist_to_b);
-			if (std::hypot(proj_x, proj_y) <= radius_a * (1.0 + GEOM_TOL)) {
+			const Eigen::Vector2d proj = center_b + (radius_b / dist_to_b) * (target - center_b);
+			if (proj.norm() <= radius_a * (1.0 + GEOM_TOL)) {
 				best_dist = std::min(best_dist, std::abs(dist_to_b - radius_b));
 			}
 		}
@@ -207,17 +205,20 @@ auto three_ball_triple_sphere_dist(
 	const double          gram_11 = edge_01.squaredNorm();
 	const double          gram_12 = edge_01.dot(edge_02);
 	const double          gram_22 = edge_02.squaredNorm();
-	const double          rhs_1   = 0.5 * (gram_11 + r0 * r0 - r1 * r1);
-	const double          rhs_2   = 0.5 * (gram_22 + r0 * r0 - r2 * r2);
+	Eigen::Matrix2d       gram;
+	gram << gram_11, gram_12, gram_12, gram_22;
+	const Eigen::Vector2d foot_rhs(
+		0.5 * (gram_11 + r0 * r0 - r1 * r1),
+		0.5 * (gram_22 + r0 * r0 - r2 * r2)
+	);
 
-	const auto foot_coeffs =
-		chalc::geometry::solve_gram_2x2(gram_11, gram_12, gram_22, rhs_1, rhs_2, DET_TOL);
+	const auto foot_coeffs = chalc::geometry::solve_gram_2x2(gram, foot_rhs, DET_TOL);
 	if (!foot_coeffs.has_value()) {
 		return inf;
 	}
 
 	const Eigen::VectorXd radical_foot =
-		center_0 + foot_coeffs->first * edge_01 + foot_coeffs->second * edge_02;
+		center_0 + (*foot_coeffs)[0] * edge_01 + (*foot_coeffs)[1] * edge_02;
 	const double r0_sq        = r0 * r0;
 	const double foot_dist_sq = (radical_foot - center_0).squaredNorm();
 	const double rho3_sq      = r0_sq - foot_dist_sq;
@@ -225,21 +226,15 @@ auto three_ball_triple_sphere_dist(
 		return inf;
 	}
 
-	const double          rho3        = std::sqrt(std::max(0.0, rho3_sq));
-	const Eigen::VectorXd offset      = target - radical_foot;
-	const auto            proj_coeffs = chalc::geometry::solve_gram_2x2(
-		gram_11,
-		gram_12,
-		gram_22,
-		offset.dot(edge_01),
-		offset.dot(edge_02),
-		DET_TOL
-	);
+	const double          rho3   = std::sqrt(std::max(0.0, rho3_sq));
+	const Eigen::VectorXd offset = target - radical_foot;
+	const Eigen::Vector2d proj_rhs(offset.dot(edge_01), offset.dot(edge_02));
+	const auto            proj_coeffs = chalc::geometry::solve_gram_2x2(gram, proj_rhs, DET_TOL);
 	if (!proj_coeffs.has_value()) {
 		return inf;
 	}
 
-	const Eigen::VectorXd v_par  = proj_coeffs->first * edge_01 + proj_coeffs->second * edge_02;
+	const Eigen::VectorXd v_par  = (*proj_coeffs)[0] * edge_01 + (*proj_coeffs)[1] * edge_02;
 	const Eigen::VectorXd w_perp = offset - v_par;
 	return std::hypot(v_par.norm(), w_perp.norm() - rho3);
 }
@@ -295,11 +290,9 @@ auto disks_intersect_2d(
 	}
 
 	const Eigen::Index num_disks    = centers.cols();
-	auto               in_all_disks = [&](const double px, const double py) noexcept -> bool {
+	auto               in_all_disks = [&](const Eigen::Vector2d& point) noexcept -> bool {
 		for (Eigen::Index k = 0; k < num_disks; ++k) {
-			const double dx = centers(0, k) - px;
-			const double dy = centers(1, k) - py;
-			if (std::hypot(dx, dy) > radii[k] * (1.0 + GEOM_TOL)) {
+			if ((centers.col(k) - point).norm() > radii[k] * (1.0 + GEOM_TOL)) {
 				return false;
 			}
 		}
@@ -308,20 +301,19 @@ auto disks_intersect_2d(
 
 	// Witness group 1: individual disk centers (handles nested / interior cases).
 	for (Eigen::Index i = 0; i < num_disks; ++i) {
-		if (in_all_disks(centers(0, i), centers(1, i))) {
+		if (in_all_disks(centers.col(i))) {
 			return true;
 		}
 	}
 
 	// Witness group 2: pairwise boundary circle-circle intersections.
 	for (Eigen::Index i = 0; i < num_disks; ++i) {
+		const Eigen::Vector2d center_i = centers.col(i);
 		for (Eigen::Index j = i + 1; j < num_disks; ++j) {
 			if (chalc::geometry::for_each_circle_intersection_2d(
-					centers(0, i),
-					centers(1, i),
+					center_i,
 					radii[i],
-					centers(0, j),
-					centers(1, j),
+					centers.col(j),
 					radii[j],
 					GEOM_TOL,
 					MIN_SCALE,
@@ -360,18 +352,10 @@ auto delcech_two_ball_dist_nd_scalar(
 	// and (target - center_a).
 	const Eigen::VectorXd axis_unit = diff_ab / center_dist;
 	const double          target_x  = diff_target.dot(axis_unit);
-	const double          target_y  = (diff_target - target_x * axis_unit).norm();
-	const double          d_a_local = std::hypot(target_x, target_y);
-	const double          d_b_local = std::hypot(target_x - center_dist, target_y);
-	return two_ball_dist_local_2d(
-		center_dist,
-		target_x,
-		target_y,
-		d_a_local,
-		d_b_local,
-		radius_a,
-		radius_b
-	);
+	const Eigen::Vector2d target_2d(target_x, (diff_target - target_x * axis_unit).norm());
+	const double          d_a_local = target_2d.norm();
+	const double          d_b_local = (target_2d - Eigen::Vector2d(center_dist, 0.0)).norm();
+	return two_ball_dist_local_2d(center_dist, target_2d, d_a_local, d_b_local, radius_a, radius_b);
 }
 
 auto delcech_two_ball_dist_nd(
@@ -410,15 +394,14 @@ auto delcech_two_ball_dist_nd(
 	// Precompute the 2D local coordinates once for the entire radius sweep.
 	const Eigen::VectorXd axis_unit = diff_ab / center_dist;
 	const double          target_x  = diff_target.dot(axis_unit);
-	const double          target_y  = (diff_target - target_x * axis_unit).norm();
-	const double          d_a_local = std::hypot(target_x, target_y);
-	const double          d_b_local = std::hypot(target_x - center_dist, target_y);
+	const Eigen::Vector2d target_2d(target_x, (diff_target - target_x * axis_unit).norm());
+	const double          d_a_local = target_2d.norm();
+	const double          d_b_local = (target_2d - Eigen::Vector2d(center_dist, 0.0)).norm();
 
 	for (Eigen::Index i = 0; i < num_samples; ++i) {
 		result[i] = two_ball_dist_local_2d(
 			center_dist,
-			target_x,
-			target_y,
+			target_2d,
 			d_a_local,
 			d_b_local,
 			radii_a[i],
@@ -631,33 +614,25 @@ auto delcech_three_equal_ball_dist_nd(
 	const double          gram_11          = edge_01.squaredNorm();
 	const double          gram_12          = edge_01.dot(edge_02);
 	const double          gram_22          = edge_02.squaredNorm();
+	Eigen::Matrix2d       gram;
+	gram << gram_11, gram_12, gram_12, gram_22;
 	if (const auto circum_coeffs = chalc::geometry::solve_gram_2x2(
-			gram_11,
-			gram_12,
-			gram_22,
-			0.5 * gram_11,
-			0.5 * gram_22,
+			gram,
+			Eigen::Vector2d(0.5 * gram_11, 0.5 * gram_22),
 			DET_TOL
 		);
 	    circum_coeffs.has_value()) {
 		const Eigen::VectorXd circumcenter =
-			centers.col(0) + circum_coeffs->first * edge_01 + circum_coeffs->second * edge_02;
+			centers.col(0) + (*circum_coeffs)[0] * edge_01 + (*circum_coeffs)[1] * edge_02;
 		const Eigen::VectorXd target_offset = target - circumcenter;
-		if (const auto proj_coeffs = chalc::geometry::solve_gram_2x2(
-				gram_11,
-				gram_12,
-				gram_22,
-				target_offset.dot(edge_01),
-				target_offset.dot(edge_02),
-				DET_TOL
-			);
+		const Eigen::Vector2d proj_rhs(target_offset.dot(edge_01), target_offset.dot(edge_02));
+		if (const auto proj_coeffs = chalc::geometry::solve_gram_2x2(gram, proj_rhs, DET_TOL);
 		    proj_coeffs.has_value()) {
-			group3_active   = true;
-			circumradius_sq = (circumcenter - centers.col(0)).squaredNorm();
-			const Eigen::VectorXd v_par =
-				proj_coeffs->first * edge_01 + proj_coeffs->second * edge_02;
-			target_par_norm  = v_par.norm();
-			target_perp_norm = (target_offset - v_par).norm();
+			group3_active               = true;
+			circumradius_sq             = (circumcenter - centers.col(0)).squaredNorm();
+			const Eigen::VectorXd v_par = (*proj_coeffs)[0] * edge_01 + (*proj_coeffs)[1] * edge_02;
+			target_par_norm             = v_par.norm();
+			target_perp_norm            = (target_offset - v_par).norm();
 		}
 	}
 
