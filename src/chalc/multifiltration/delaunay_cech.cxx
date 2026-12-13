@@ -2,6 +2,7 @@
 #include <array>
 #include <bit>
 #include <chalc/chromatic/chromatic.h>
+#include <chalc/geometry/cech_geometry.h>
 #include <chalc/multifiltration/_solver.h>
 #include <chalc/multifiltration/delaunay_cech.h>
 #include <cmath>
@@ -135,23 +136,19 @@ auto three_ball_triple_dist(
 	const double                             r1,
 	const double                             r2
 ) -> double {
-	constexpr double      inf        = std::numeric_limits<double>::infinity();
-	const Eigen::VectorXd e1         = center_1 - center_0;
-	const Eigen::VectorXd e2         = center_2 - center_0;
-	const double          g11        = e1.squaredNorm();
-	const double          g12        = e1.dot(e2);
-	const double          g22        = e2.squaredNorm();
-	const double          det        = g11 * g22 - g12 * g12;
-	const double          lambda_max = 0.5 * (g11 + g22 + std::hypot(g11 - g22, 2.0 * g12));
-	if (lambda_max <= 0.0 || det <= DET_TOL * lambda_max * lambda_max) {
+	constexpr double      inf   = std::numeric_limits<double>::infinity();
+	const Eigen::VectorXd e1    = center_1 - center_0;
+	const Eigen::VectorXd e2    = center_2 - center_0;
+	const double          g11   = e1.squaredNorm();
+	const double          g12   = e1.dot(e2);
+	const double          g22   = e2.squaredNorm();
+	const double          rhs_1 = 0.5 * (g11 + r0 * r0 - r1 * r1);
+	const double          rhs_2 = 0.5 * (g22 + r0 * r0 - r2 * r2);
+	const auto alpha = chalc::geometry::solve_gram_2x2(g11, g12, g22, rhs_1, rhs_2, DET_TOL);
+	if (!alpha.has_value()) {
 		return inf;
 	}
-
-	const double          rhs_1        = 0.5 * (g11 + r0 * r0 - r1 * r1);
-	const double          rhs_2        = 0.5 * (g22 + r0 * r0 - r2 * r2);
-	const double          alpha_1      = (g22 * rhs_1 - g12 * rhs_2) / det;
-	const double          alpha_2      = (-g12 * rhs_1 + g11 * rhs_2) / det;
-	const Eigen::VectorXd p0           = center_0 + alpha_1 * e1 + alpha_2 * e2;
+	const Eigen::VectorXd p0           = center_0 + alpha->first * e1 + alpha->second * e2;
 	const double          r0_sq        = r0 * r0;
 	const double          foot_dist_sq = (p0 - center_0).squaredNorm();
 	const double          rho3_sq      = r0_sq - foot_dist_sq;
@@ -161,10 +158,12 @@ auto three_ball_triple_dist(
 
 	const double          rho3   = std::sqrt(std::max(0.0, rho3_sq));
 	const Eigen::VectorXd offset = target - p0;
-	const double          dot_1  = offset.dot(e1);
-	const double          dot_2  = offset.dot(e2);
-	const Eigen::VectorXd v_par =
-		((g22 * dot_1 - g12 * dot_2) / det) * e1 + ((-g12 * dot_1 + g11 * dot_2) / det) * e2;
+	const auto            proj =
+		chalc::geometry::solve_gram_2x2(g11, g12, g22, offset.dot(e1), offset.dot(e2), DET_TOL);
+	if (!proj.has_value()) {
+		return inf;
+	}
+	const Eigen::VectorXd v_par  = proj->first * e1 + proj->second * e2;
 	const Eigen::VectorXd w_perp = offset - v_par;
 	return std::hypot(v_par.norm(), w_perp.norm() - rho3);
 }
@@ -550,22 +549,20 @@ auto delcech_three_equal_ball_dist_nd(
 	const double          g11         = e1.squaredNorm();
 	const double          g12         = e1.dot(e2);
 	const double          g22         = e2.squaredNorm();
-	const double          gram_det    = g11 * g22 - g12 * g12;
-	const double          lambda_max  = 0.5 * (g11 + g22 + std::hypot(g11 - g22, 2.0 * g12));
-	if (lambda_max > 0.0 && gram_det > DET_TOL * lambda_max * lambda_max) {
-		g3_active                   = true;
-		const double          rhs_1 = 0.5 * g11;
-		const double          rhs_2 = 0.5 * g22;
-		const Eigen::VectorXd cc  = centers.col(0) + ((g22 * rhs_1 - g12 * rhs_2) / gram_det) * e1 +
-		                            ((-g12 * rhs_1 + g11 * rhs_2) / gram_det) * e2;
-		r_circ_sq                 = (cc - centers.col(0)).squaredNorm();
+	if (const auto alpha =
+	        chalc::geometry::solve_gram_2x2(g11, g12, g22, 0.5 * g11, 0.5 * g22, DET_TOL);
+	    alpha.has_value()) {
+		const Eigen::VectorXd cc  = centers.col(0) + alpha->first * e1 + alpha->second * e2;
 		const Eigen::VectorXd off = target - cc;
-		const double          dot_1 = off.dot(e1);
-		const double          dot_2 = off.dot(e2);
-		const Eigen::VectorXd v_par = ((g22 * dot_1 - g12 * dot_2) / gram_det) * e1 +
-		                              ((-g12 * dot_1 + g11 * dot_2) / gram_det) * e2;
-		v_par_norm                  = v_par.norm();
-		w_perp_norm                 = (off - v_par).norm();
+		if (const auto proj =
+		        chalc::geometry::solve_gram_2x2(g11, g12, g22, off.dot(e1), off.dot(e2), DET_TOL);
+		    proj.has_value()) {
+			g3_active                   = true;
+			r_circ_sq                   = (cc - centers.col(0)).squaredNorm();
+			const Eigen::VectorXd v_par = proj->first * e1 + proj->second * e2;
+			v_par_norm                  = v_par.norm();
+			w_perp_norm                 = (off - v_par).norm();
+		}
 	}
 
 	const double tol_sq_factor = (1.0 + GEOM_TOL) * (1.0 + GEOM_TOL);

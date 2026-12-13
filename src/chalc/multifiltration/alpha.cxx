@@ -914,62 +914,6 @@ auto is_born_1d(
 	return lo_x <= hi_x + lin_tol;
 }
 
-auto solve_affine_subspace_closed_form(
-	const Eigen::Ref<const Eigen::MatrixXd>& eq_a,
-	const Eigen::Ref<const Eigen::VectorXd>& eq_b,
-	const int                                ambient_dim
-) -> std::optional<AffineSubspaceSolution> {
-	const Eigen::Index num_rows = eq_a.rows();
-	if (num_rows == 0) {
-		return AffineSubspaceSolution{
-			.rank    = 0,
-			.y0      = Eigen::VectorXd::Zero(ambient_dim),
-			.q_basis = Eigen::MatrixXd::Identity(ambient_dim, ambient_dim),
-		};
-	}
-
-	if (num_rows == 1 && (ambient_dim == 2 || ambient_dim == 3)) {
-		const Eigen::VectorXd unit_a0 = eq_a.row(0).transpose();
-		const Eigen::VectorXd y0      = eq_b[0] * unit_a0;
-		Eigen::MatrixXd       q_basis;
-		if (ambient_dim == 2) {
-			q_basis.resize(2, 1);
-			q_basis(0, 0) = -unit_a0[1];
-			q_basis(1, 0) = unit_a0[0];
-		} else {
-			Eigen::Index min_idx = 0;
-			unit_a0.cwiseAbs().minCoeff(&min_idx);
-			Eigen::Vector3d e_i         = Eigen::Vector3d::Zero();
-			e_i[min_idx]                = 1.0;
-			const Eigen::Vector3d a0_3d = unit_a0;
-			Eigen::Vector3d       q1    = e_i.cross(a0_3d);
-			q1.normalize();
-			const Eigen::Vector3d q2 = a0_3d.cross(q1);
-			q_basis.resize(3, 2);
-			q_basis.col(0) = q1;
-			q_basis.col(1) = q2;
-		}
-		return AffineSubspaceSolution{.rank = 1, .y0 = y0, .q_basis = std::move(q_basis)};
-	}
-
-	if (num_rows == 2 && ambient_dim == 3) {
-		const Eigen::Vector3d a0       = eq_a.row(0).transpose();
-		const Eigen::Vector3d a1       = eq_a.row(1).transpose();
-		const double          gram_dot = a0.dot(a1);
-		const double          gram_det = 1.0 - gram_dot * gram_dot;
-		if (gram_det > DET_TOL) {
-			const double          b0 = eq_b[0];
-			const double          b1 = eq_b[1];
-			const Eigen::Vector3d y0 =
-				((b0 - gram_dot * b1) / gram_det) * a0 + ((b1 - gram_dot * b0) / gram_det) * a1;
-			Eigen::MatrixXd q_basis(3, 1);
-			q_basis.col(0) = a0.cross(a1) / std::sqrt(gram_det);
-			return AffineSubspaceSolution{.rank = 2, .y0 = y0, .q_basis = std::move(q_basis)};
-		}
-	}
-	return std::nullopt;
-}
-
 }  // namespace
 
 auto solve_affine_subspace(
@@ -984,7 +928,8 @@ auto solve_affine_subspace(
 	if (eq_a.cols() != ambient_dim || eq_b.size() != eq_a.rows()) {
 		throw std::invalid_argument("Dimension mismatch in `solve_affine_subspace`.");
 	}
-	const auto closed = solve_affine_subspace_closed_form(eq_a, eq_b, ambient_dim);
+	const auto closed =
+		chalc::geometry::solve_affine_subspace_closed_form(eq_a, eq_b, ambient_dim, DET_TOL);
 	if (closed.has_value()) {
 		return closed;
 	}

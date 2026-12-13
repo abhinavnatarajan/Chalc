@@ -1,5 +1,7 @@
 #include "chromatic.h"
 #include "chalc/filtration/filtration.h"
+#include "chalc/geometry/alpha_geometry.h"
+#include "chalc/geometry/cech_geometry.h"
 #include <CGAL/Delaunay_triangulation.h>
 #include <CGAL/Dimension.h>
 #include <CGAL/Epick_d.h>
@@ -236,7 +238,7 @@ auto edge_half_length_double(
 	const Index        v1,
 	LazyExactToDouble& lazy_to_double
 ) -> double {
-	const VectorXd diff =
+	const auto diff =
 		points.col(static_cast<Eigen::Index>(v0)) - points.col(static_cast<Eigen::Index>(v1));
 	const double sq_norm = diff.squaredNorm();
 	if (std::isfinite(sq_norm) && (sq_norm > 0.0 || (diff.array() == 0.0).all())) {
@@ -633,50 +635,63 @@ void alpha_simplex_double(
 	} else {
 		ws.shifted_pts = points(all, ws.verts).colwise() - anchor;
 
-		Eigen::Index total_rows = 0;
-		for (Colours mask = ws.active_mask; mask != 0U;
-		     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
-			const auto& local_verts_j =
-				ws.local_verts_by_colour[static_cast<size_t>(countr_zero(mask))];
-			ws.rep_local_verts.push_back(local_verts_j[0]);
-			if (local_verts_j.size() > 1) {
-				total_rows += static_cast<Eigen::Index>(local_verts_j.size() - 1);
+		if (const auto fast_sol = chalc::geometry::solve_alpha_constrained_miniball_double<Dim>(
+				ws.shifted_pts,
+				ws.local_verts_by_colour,
+				ws.active_mask
+			);
+		    fast_sol.has_value()) {
+			centre    = fast_sol->first;
+			sq_radius = fast_sol->second;
+		} else {
+			Eigen::Index total_rows = 0;
+			for (Colours mask = ws.active_mask; mask != 0U;
+			     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
+				const auto& local_verts_j =
+					ws.local_verts_by_colour[static_cast<size_t>(countr_zero(mask))];
+				ws.rep_local_verts.push_back(local_verts_j[0]);
+				if (local_verts_j.size() > 1) {
+					total_rows += static_cast<Eigen::Index>(local_verts_j.size() - 1);
+				}
 			}
-		}
-		ws.E_d.resize(total_rows, points.rows());
-		ws.b_d.resize(total_rows);
-		Eigen::Index row_offset = 0;
-		for (Colours mask = ws.active_mask; mask != 0U;
-		     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
-			const auto& local_verts_j =
-				ws.local_verts_by_colour[static_cast<size_t>(countr_zero(mask))];
-			if (local_verts_j.size() <= 1) {
-				continue;
+			ws.E_d.resize(total_rows, points.rows());
+			ws.b_d.resize(total_rows);
+			Eigen::Index row_offset = 0;
+			for (Colours mask = ws.active_mask; mask != 0U;
+			     mask         = static_cast<Colours>(mask & static_cast<Colours>(mask - 1U))) {
+				const auto& local_verts_j =
+					ws.local_verts_by_colour[static_cast<size_t>(countr_zero(mask))];
+				if (local_verts_j.size() <= 1) {
+					continue;
+				}
+				const auto num_new_rows = static_cast<Eigen::Index>(local_verts_j.size() - 1);
+				auto       E_new_rows   = ws.E_d.middleRows(row_offset, num_new_rows);
+				auto       b_new_rows   = ws.b_d.segment(row_offset, num_new_rows);
+				tie(E_new_rows, b_new_rows) =
+					equidistant_subspace(ws.shifted_pts(all, local_verts_j));
+				row_offset += num_new_rows;
 			}
-			const auto num_new_rows      = static_cast<Eigen::Index>(local_verts_j.size() - 1);
-			auto       E_new_rows        = ws.E_d.middleRows(row_offset, num_new_rows);
-			auto       b_new_rows        = ws.b_d.segment(row_offset, num_new_rows);
-			tie(E_new_rows, b_new_rows)  = equidistant_subspace(ws.shifted_pts(all, local_verts_j));
-			row_offset                  += num_new_rows;
-		}
 
-		bool cmb_fell_back                      = false;
-		auto [mb_centre, mb_sq_radius, success] = constrained_miniball<
-			SolutionPrecision::DOUBLE,
-			ComputationPrecision::DOUBLE_WITH_FALLBACK>(
-			ws.shifted_pts(all, ws.rep_local_verts),
-			ws.E_d,
-			ws.b_d,
-			&cmb_fell_back,
-			lazy_to_double.ptr_if_ready()
-		);
-		if (!success || cmb_fell_back || !mb_centre.allFinite() || !std::isfinite(mb_sq_radius)) {
-			// Re-solve from exact original coordinates so E and b have zero double-rounding error.
-			run_exact_fallback();
-			return;
+			bool cmb_fell_back                      = false;
+			auto [mb_centre, mb_sq_radius, success] = constrained_miniball<
+				SolutionPrecision::DOUBLE,
+				ComputationPrecision::DOUBLE_WITH_FALLBACK>(
+				ws.shifted_pts(all, ws.rep_local_verts),
+				ws.E_d,
+				ws.b_d,
+				&cmb_fell_back,
+				lazy_to_double.ptr_if_ready()
+			);
+			if (!success || cmb_fell_back || !mb_centre.allFinite() ||
+			    !std::isfinite(mb_sq_radius)) {
+				// Re-solve from exact original coordinates so E and b have zero double-rounding
+				// error.
+				run_exact_fallback();
+				return;
+			}
+			centre    = mb_centre;
+			sq_radius = mb_sq_radius;
 		}
-		centre    = mb_centre;
-		sq_radius = mb_sq_radius;
 	}
 
 	// (1) Verify that for each colour, all vertices inside the simplex having that colour
@@ -899,6 +914,115 @@ void fill_alpha_exact_serial(
 	}
 }
 
+// Compute the minimum enclosing ball radius for a single p-simplex (p >= 2) in IEEE-754 double
+// precision, dispatching zero-allocation closed-form 3-point and 4-point solvers before falling
+// back to ConstrainedMiniball (with exact arithmetic fallback).
+template <int Dim>
+auto cech_simplex_double(
+	const MatrixXd&      points,
+	const vector<Index>& verts,
+	LazyExactToDouble&   lazy_to_double
+) -> double {
+	using VecD = Eigen::Matrix<double, Dim, 1>;
+	if (verts.size() == 3) {
+		const VecD p0 = points.col(static_cast<Eigen::Index>(verts[0]));
+		const VecD p1 = points.col(static_cast<Eigen::Index>(verts[1]));
+		const VecD p2 = points.col(static_cast<Eigen::Index>(verts[2]));
+		if (const auto fast = chalc::geometry::miniball_3pts_double<Dim>(p0, p1, p2);
+		    fast.has_value()) {
+			return std::sqrt(max(0.0, fast->second));
+		}
+	} else if (verts.size() == 4) {
+		const VecD p0 = points.col(static_cast<Eigen::Index>(verts[0]));
+		const VecD p1 = points.col(static_cast<Eigen::Index>(verts[1]));
+		const VecD p2 = points.col(static_cast<Eigen::Index>(verts[2]));
+		const VecD p3 = points.col(static_cast<Eigen::Index>(verts[3]));
+		if (const auto fast = chalc::geometry::miniball_4pts_double<Dim>(p0, p1, p2, p3);
+		    fast.has_value()) {
+			return std::sqrt(max(0.0, fast->second));
+		}
+	}
+	auto&& [centre, sq_radius, success] =
+		miniball<SolutionPrecision::DOUBLE, ComputationPrecision::DOUBLE_WITH_FALLBACK>(
+			points(all, verts),
+			nullptr,
+			lazy_to_double.ptr_if_ready()
+		);
+	assert(success && "Miniball with exact fallback failed.");
+	return std::sqrt(max(0.0, sq_radius));
+}
+
+template <int Dim>
+void fill_delaunay_cech_double_serial(
+	const MatrixXd& points,
+	Filtration&     delX,
+	const Index     solve_max_dim
+) {
+	LazyExactToDouble lazy_to_double;
+	for (Index p = solve_max_dim; p > 1; --p) {
+		vector<Index> verts(static_cast<size_t>(p) + 1);
+		for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(p))) {
+			delX.vertex_idxs_into(p, simplex_id, verts);
+			delX.value_at(p, simplex_id) = cech_simplex_double<Dim>(points, verts, lazy_to_double);
+		}
+	}
+	array<Index, 2> verts{};
+	for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
+		delX.vertex_idxs_into(1, edge_id, verts);
+		delX.value_at(1, edge_id) =
+			edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
+	}
+	enforce_cech_monotonicity(points, delX, solve_max_dim, lazy_to_double);
+}
+
+template <int Dim>
+void fill_delaunay_cech_double_mt(
+	const MatrixXd& points,
+	Filtration&     filt,
+	const Index     solve_max_dim,
+	task_arena&     arena
+) {
+	enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
+	arena.execute([&] -> void {
+		task_group tg;
+		for (Index p = solve_max_dim; p > 1; --p) {
+			const Index num_simplices = filt.size_in_dimension(p);
+			tg.run([&, p, num_simplices] -> void {
+				parallel_for(
+					blocked_range<Index>(0, num_simplices, 500),
+					[&](const blocked_range<Index>& r) -> void {
+						auto&         lazy_to_double = thread_local_to_double.local();
+						vector<Index> verts(static_cast<size_t>(p) + 1);
+						for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
+							filt.vertex_idxs_into(p, simplex_id, verts);
+							filt.value_at(p, simplex_id) =
+								cech_simplex_double<Dim>(points, verts, lazy_to_double);
+						}
+					}
+				);
+			});
+		}
+		const Index num_edges = filt.size_in_dimension(1);
+		tg.run([&, num_edges] -> void {
+			parallel_for(
+				blocked_range<Index>(0, num_edges, 2000),
+				[&](const blocked_range<Index>& r) -> void {
+					auto&           lazy_to_double = thread_local_to_double.local();
+					array<Index, 2> verts{};
+					for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
+						filt.vertex_idxs_into(1, edge_id, verts);
+						filt.value_at(1, edge_id) =
+							edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
+					}
+				}
+			);
+		});
+		tg.wait();
+	});
+
+	enforce_cech_monotonicity_parallel(points, filt, solve_max_dim, arena, thread_local_to_double);
+}
+
 template <ArithmeticPrecision Precision>
 void fill_delaunay_cech_serial(const MatrixXd& points, Filtration& delX) {
 	if (delX.dimension() < 1) {
@@ -938,28 +1062,17 @@ void fill_delaunay_cech_serial(const MatrixXd& points, Filtration& delX) {
 			delX.propagate_filt_values(ambient_dim, true);
 		}
 	} else {
-		LazyExactToDouble lazy_to_double;
-		for (Index p = solve_max_dim; p > 1; --p) {
-			vector<Index> verts(static_cast<size_t>(p) + 1);
-			for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(p))) {
-				delX.vertex_idxs_into(p, simplex_id, verts);
-				auto&& [centre, sq_radius, success] =
-					miniball<SolutionPrecision::DOUBLE, ComputationPrecision::DOUBLE_WITH_FALLBACK>(
-						points(all, verts),
-						nullptr,
-						lazy_to_double.ptr_if_ready()
-					);
-				assert(success && "Miniball with exact fallback failed.");
-				delX.value_at(p, simplex_id) = std::sqrt(max(0.0, sq_radius));
-			}
+		switch (points.rows()) {
+			case 2 :
+				fill_delaunay_cech_double_serial<2>(points, delX, solve_max_dim);
+				break;
+			case 3 :
+				fill_delaunay_cech_double_serial<3>(points, delX, solve_max_dim);
+				break;
+			default :
+				fill_delaunay_cech_double_serial<Eigen::Dynamic>(points, delX, solve_max_dim);
+				break;
 		}
-		array<Index, 2> verts{};
-		for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
-			delX.vertex_idxs_into(1, edge_id, verts);
-			delX.value_at(1, edge_id) =
-				edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
-		}
-		enforce_cech_monotonicity(points, delX, solve_max_dim, lazy_to_double);
 		if (delX.dimension() > ambient_dim) {
 			// Apply Helly's theorem after monotonicity is finalised on 1 .. solve_max_dim.
 			delX.propagate_filt_values(ambient_dim, true);
@@ -1349,58 +1462,17 @@ void intersect_with_cech_parallel(
 			filt.propagate_filt_values(solve_max_dim, true);
 		}
 	} else {
-		enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
-		arena.execute([&] -> void {
-			task_group tg;
-			for (Index p = solve_max_dim; p > 1; --p) {
-				const Index num_simplices = filt.size_in_dimension(p);
-				tg.run([&, p, num_simplices] -> void {
-					parallel_for(
-						blocked_range<Index>(0, num_simplices, 500),
-						[&](const blocked_range<Index>& r) -> void {
-							auto&         lazy_to_double = thread_local_to_double.local();
-							vector<Index> verts(static_cast<size_t>(p) + 1);
-							for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
-								filt.vertex_idxs_into(p, simplex_id, verts);
-								auto&& [centre, sq_radius, success] = miniball<
-									SolutionPrecision::DOUBLE,
-									ComputationPrecision::DOUBLE_WITH_FALLBACK>(
-									points(all, verts),
-									nullptr,
-									lazy_to_double.ptr_if_ready()
-								);
-								assert(success && "Miniball with exact fallback failed.");
-								filt.value_at(p, simplex_id) = std::sqrt(max(0.0, sq_radius));
-							}
-						}
-					);
-				});
-			}
-			const Index num_edges = filt.size_in_dimension(1);
-			tg.run([&, num_edges] -> void {
-				parallel_for(
-					blocked_range<Index>(0, num_edges, 2000),
-					[&](const blocked_range<Index>& r) -> void {
-						auto&           lazy_to_double = thread_local_to_double.local();
-						array<Index, 2> verts{};
-						for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
-							filt.vertex_idxs_into(1, edge_id, verts);
-							filt.value_at(1, edge_id) =
-								edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
-						}
-					}
-				);
-			});
-			tg.wait();
-		});
-
-		enforce_cech_monotonicity_parallel(
-			points,
-			filt,
-			solve_max_dim,
-			arena,
-			thread_local_to_double
-		);
+		switch (points.rows()) {
+			case 2 :
+				fill_delaunay_cech_double_mt<2>(points, filt, solve_max_dim, arena);
+				break;
+			case 3 :
+				fill_delaunay_cech_double_mt<3>(points, filt, solve_max_dim, arena);
+				break;
+			default :
+				fill_delaunay_cech_double_mt<Eigen::Dynamic>(points, filt, solve_max_dim, arena);
+				break;
+		}
 		if (filt.dimension() > solve_max_dim) {
 			filt.propagate_filt_values(solve_max_dim, true);
 		}

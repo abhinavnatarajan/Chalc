@@ -598,3 +598,29 @@ def test_intersect_with_cech_matches_delaunay_cech_and_custom_filtration(
 	bad_tri[0, 1] = math.nan
 	with pytest.raises(ValueError, match="finite"):
 		ch.chromatic.intersect_with_cech(custom, bad_tri)
+
+
+@pytest.mark.parametrize("method", ["alpha", "delaunay_cech"])
+def test_chromatic_double_4d_and_4colour(method: str) -> None:
+	"""Verify exact_precision=False on 4-colour 2D/3D and 4D clouds against exact arithmetic.
+
+	Exercises the dynamic-dimension (d >= 4) Gram paths as well as 4-colour simplex
+	configurations (e.g. (1, 1, 1, 1), (2, 1, 1), (2, 2, 1), (3, 1, 1)) in both serial
+	and parallel execution modes.
+	"""
+	fn = getattr(ch.chromatic, method)
+	rng = np.random.default_rng(123)
+	cases = [
+		(rng.uniform(size=(2, 60)), rng.integers(0, 4, size=60).tolist()),
+		(rng.uniform(size=(3, 35)), rng.integers(0, 4, size=35).tolist()),
+		(rng.uniform(size=(4, 24)), [0] * 24),
+		(rng.uniform(size=(4, 20)), rng.integers(0, 2, size=20).tolist()),
+	]
+	for pts, cols in cases:
+		exact = fn(pts, cols, max_num_threads=1, exact_precision=True)
+		double_st = fn(pts, cols, max_num_threads=1, exact_precision=False)
+		double_mt = fn(pts, cols, max_num_threads=None, exact_precision=False)
+		assert double_st.is_filtration()
+		assert double_mt.is_filtration()
+		assert _canonical_boundary_matrix(double_st) == _canonical_boundary_matrix(double_mt)
+		_assert_filtrations_close(double_st, exact)

@@ -2,6 +2,7 @@
 
 #include <Eigen/Core>
 #include <atomic>
+#include <chalc/geometry/alpha_geometry.h>
 #include <chalc/multifiltration/base.h>
 #include <memory>
 #include <mutex>
@@ -17,11 +18,7 @@ inline constexpr double HP_TOL = 1e-9;
 inline constexpr double RANK_TOL = 1e-10;
 
 // Result of solving an affine equality system {y in R^d : eq_a * y = eq_b}.
-struct AffineSubspaceSolution {
-	int                            rank{0};
-	Eigen::VectorXd                y0;
-	std::optional<Eigen::MatrixXd> q_basis;  // shape (d, d - rank), nullopt when rank == d
-};
+using chalc::geometry::AffineSubspaceSolution;
 
 // Result of pruning a 2D halfplane intersection {u in R^2 : normals * u <= rhs}.
 struct Halfplane2DResult {
@@ -31,7 +28,7 @@ struct Halfplane2DResult {
 };
 
 // Solve the affine equality subspace {y in R^d : eq_a * y = eq_b} with closed-form fast paths
-// for 0, 1 (2D/3D), and well-conditioned 2 (3D) unit-normal rows and a single full SVD fallback
+// for 0, 1 (2D/3D), 2 (2D/3D), and 3 (3D) unit-normal rows and a single full SVD fallback
 // with explicit overdetermined consistency checking. Returns std::nullopt if inconsistent.
 [[nodiscard]]
 auto solve_affine_subspace(
