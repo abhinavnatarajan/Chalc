@@ -725,3 +725,54 @@ def test_cpp_solver_feasibility_projection_and_thread_safety() -> None:
 	# 5. Dimension mismatch raises ValueError (std::invalid_argument).
 	with pytest.raises(ValueError, match="radii"):
 		_core.solve_ball_feasibility_nd(centers, np.array([1.0], dtype=np.float64))
+
+
+def test_cpp_delrips_and_delcech_engines_validation_and_thread_safety() -> None:
+	"""Verify C++ DelRips/DelCech engines handle non-canonical colours, errors, and threads."""
+	rng = np.random.default_rng(13)
+	pts = rng.uniform(-1.0, 1.0, size=(3, 10))
+	raw_cols = [10, 25, 10, 25, 10, 25, 10, 25, 10, 25]
+	grid = [np.linspace(0.0, 1.2, 8), np.linspace(0.0, 1.2, 7)]
+
+	for cls in (ChromaticDelRipsMultifiltration, ChromaticDelCechMultifiltration):
+		mf = cls(pts, raw_cols)
+		assert mf.colour_values == (10, 25)
+		assert mf.num_parameters == 2
+
+		# Out-of-range vertex returns False; negative or duplicate vertices raise ValueError.
+		assert not mf.is_born([], [0.5, 0.5])
+		assert not mf.is_born([999], [0.5, 0.5])
+		with pytest.raises(ValueError, match="non-negative"):
+			mf.is_born([-1, 0], [0.5, 0.5])
+		with pytest.raises(ValueError, match="duplicate"):
+			mf.is_born([0, 0], [0.5, 0.5])
+		with pytest.raises(ValueError, match="strictly increasing"):
+			mf.to_multicritical_grid([[0.0, 0.5, 0.5], [0.0, 1.0]])
+
+		ref_idx = mf.to_multicritical_grid(grid, as_indices=True)
+		ref_val = mf.to_multicritical_grid(grid, as_indices=False)
+		assert list(ref_idx.keys()) == list(ref_val.keys())
+		for verts, idx_corners in ref_idx.items():
+			expected_vals = [
+				(float(grid[0][int(i)]), float(grid[1][int(j)])) for i, j in idx_corners
+			]
+			assert ref_val[verts] == expected_vals
+
+		# Concurrent queries on a shared C++ engine (exercises std::call_once boundary cache).
+		def _worker(
+			task_id: int,
+			engine_mf: ChromaticMultifiltration = mf,
+			expected_idx: dict[tuple[int, ...], list[tuple[float, ...]] | list[tuple[int, ...]]] = (
+				ref_idx
+			),
+		) -> bool:
+			if task_id % 3 == 0:
+				return engine_mf.to_multicritical_grid(grid, as_indices=True) == expected_idx
+			if task_id % 3 == 1:
+				sub = engine_mf.filtration_at([0.0, 0.9])
+				return sub.is_filtration()
+			sliced = engine_mf.slice_along_ray([1.0, 1.0], tol=1e-8)
+			return sliced.is_filtration()
+
+		with ThreadPoolExecutor(max_workers=8) as pool:
+			assert all(pool.map(_worker, range(24)))

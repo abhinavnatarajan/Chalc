@@ -235,6 +235,11 @@ struct Filtration {
 		return storage_by_dim_[static_cast<size_t>(dim)].filt_values[static_cast<size_t>(id)];
 	}
 
+	[[nodiscard]]
+	auto colours_at(const Index dim, const Index id) const noexcept -> Colours {
+		return storage_by_dim_[static_cast<size_t>(dim)].colours[static_cast<size_t>(id)];
+	}
+
 	void set_vertex_colour(const Index vertex_id, const Colour c) noexcept {
 		storage_by_dim_[0].colours[static_cast<size_t>(vertex_id)] = static_cast<Colours>(1U << c);
 	}

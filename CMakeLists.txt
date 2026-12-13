@@ -109,11 +109,20 @@ target_link_libraries(
         CGAL::Eigen3_support
         CGAL::TBB_support
 )
-add_library(_multifiltration STATIC src/chalc/multifiltration/_solver.cxx)
+add_library(
+    _multifiltration
+    STATIC
+    src/chalc/multifiltration/_solver.cxx
+    src/chalc/multifiltration/grid.cxx
+    src/chalc/multifiltration/base.cxx
+    src/chalc/multifiltration/delaunay_rips.cxx
+    src/chalc/multifiltration/delaunay_cech.cxx
+)
 target_include_directories(_multifiltration PUBLIC src)
 target_link_libraries(
     _multifiltration
     PUBLIC
+        _chromatic
         Eigen3::Eigen
         NLopt::nlopt
 )

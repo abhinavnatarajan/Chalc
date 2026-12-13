@@ -1,21 +1,169 @@
 #include <chalc/multifiltration/_solver.h>
+#include <chalc/multifiltration/base.h>
+#include <chalc/multifiltration/delaunay_cech.h>
+#include <chalc/multifiltration/delaunay_rips.h>
+#include <chalc/multifiltration/grid.h>
+#include <cstdint>
 #include <optional>
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+
+namespace py = pybind11;
+using chalc::Colour;
+using chalc::Index;
+using chalc::multifiltration::ChromaticMultifiltrationBase;
+using chalc::multifiltration::GridTuple;
+
+auto sequence_to_int64(const py::sequence& seq) -> std::vector<int64_t> {
+	const size_t         n = seq.size();
+	std::vector<int64_t> out;
+	out.reserve(n);
+	for (const py::handle item: seq) {
+		out.push_back(py::cast<int64_t>(item));
+	}
+	return out;
+}
+
+auto grid_tuple_to_py_int(const GridTuple& corner) -> py::tuple {
+	py::tuple tup(corner.size);
+	for (uint8_t k = 0; k < corner.size; ++k) {
+		tup[k] = py::int_(corner.coords[k]);
+	}
+	return tup;
+}
+
+auto grid_tuple_to_py_float(const GridTuple& corner, const std::vector<Eigen::VectorXd>& axes)
+	-> py::tuple {
+	py::tuple tup(corner.size);
+	for (uint8_t k = 0; k < corner.size; ++k) {
+		tup[k] = py::float_(axes[k][corner.coords[k]]);
+	}
+	return tup;
+}
+
+auto grid_tuples_to_py_list(const std::vector<GridTuple>& corners) -> py::list {
+	py::list out(corners.size());
+	for (size_t i = 0; i < corners.size(); ++i) {
+		out[i] = grid_tuple_to_py_int(corners[i]);
+	}
+	return out;
+}
+
+auto py_tuple_to_grid_tuple(const py::sequence& seq) -> GridTuple {
+	const size_t n = seq.size();
+	if (n > chalc::MAX_NUM_COLOURS) {
+		throw std::invalid_argument("Grid tuple length exceeds MAX_NUM_COLOURS.");
+	}
+	GridTuple out;
+	out.size = static_cast<uint8_t>(n);
+	for (size_t k = 0; k < n; ++k) {
+		out.coords[k] = py::cast<int>(seq[k]);
+	}
+	return out;
+}
+
+auto py_list_to_grid_tuples(const py::sequence& seq) -> std::vector<GridTuple> {
+	std::vector<GridTuple> out;
+	out.reserve(seq.size());
+	for (const py::handle item: seq) {
+		out.push_back(py_tuple_to_grid_tuple(py::reinterpret_borrow<py::sequence>(item)));
+	}
+	return out;
+}
+
+auto engine_to_multicritical_grid_py(
+	const ChromaticMultifiltrationBase& engine,
+	const std::vector<Eigen::VectorXd>& axes,
+	const bool                          as_indices
+) -> py::dict {
+	std::vector<std::vector<std::vector<GridTuple>>> corners_by_dim;
+	{
+		py::gil_scoped_release release;
+		corners_by_dim = engine.to_multicritical_grid_indices(axes);
+	}
+
+	py::dict    result;
+	const Index max_dim = engine.dimension();
+	for (Index dim = 0; dim <= max_dim; ++dim) {
+		const auto& dim_corners = corners_by_dim[static_cast<size_t>(dim)];
+		for (const Index id: engine.ordered_ids_in_dim(dim)) {
+			const auto& corners = dim_corners[id];
+			if (corners.empty()) {
+				continue;
+			}
+
+			const auto verts = engine.verts_of(dim, id);
+			py::tuple  key(verts.size());
+			for (size_t k = 0; k < verts.size(); ++k) {
+				key[k] = py::int_(verts[k]);
+			}
+
+			py::list val(corners.size());
+			if (as_indices) {
+				for (size_t i = 0; i < corners.size(); ++i) {
+					val[i] = grid_tuple_to_py_int(corners[i]);
+				}
+			} else {
+				for (size_t i = 0; i < corners.size(); ++i) {
+					val[i] = grid_tuple_to_py_float(corners[i], axes);
+				}
+			}
+			result[key] = std::move(val);
+		}
+	}
+	return result;
+}
+
+auto engine_simplices_by_dim_py(const ChromaticMultifiltrationBase& engine) -> py::list {
+	const Index max_dim = engine.dimension();
+	py::list    by_dim(static_cast<size_t>(max_dim) + 1);
+	for (Index dim = 0; dim <= max_dim; ++dim) {
+		const auto ordered = engine.ordered_ids_in_dim(dim);
+		py::list   dim_list(ordered.size());
+		for (size_t pos = 0; pos < ordered.size(); ++pos) {
+			const auto verts = engine.verts_of(dim, ordered[pos]);
+			py::tuple  tup(verts.size());
+			for (size_t k = 0; k < verts.size(); ++k) {
+				tup[k] = py::int_(verts[k]);
+			}
+			dim_list[pos] = std::move(tup);
+		}
+		by_dim[dim] = std::move(dim_list);
+	}
+	return by_dim;
+}
+
+}  // namespace
 
 PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
-	namespace py = pybind11;
+	// Ensure chalc::Filtration is registered in pybind11's global type map.
+	py::module_::import("chalc.filtration");
+
+	using chalc::multifiltration::corners_from_curve_2d;
+	using chalc::multifiltration::delcech_three_ball_dist_nd;
+	using chalc::multifiltration::delcech_three_equal_ball_dist_nd;
+	using chalc::multifiltration::delcech_two_ball_dist_nd;
+	using chalc::multifiltration::DelCechEngine;
+	using chalc::multifiltration::DelRipsEngine;
+	using chalc::multifiltration::disks_intersect_2d;
 	using chalc::multifiltration::find_feasible_point_nd;
+	using chalc::multifiltration::intersect_staircases_2d;
+	using chalc::multifiltration::intersect_upper_sets_nd;
 	using chalc::multifiltration::is_feasible_point;
 	using chalc::multifiltration::LinearConstraints;
 	using chalc::multifiltration::pairwise_disks_compatible;
+	using chalc::multifiltration::pareto_minimal;
 	using chalc::multifiltration::problem_scale;
 	using chalc::multifiltration::project_onto_ball_poly_nd;
 	using chalc::multifiltration::project_onto_ball_poly_nd_with_point;
 	using chalc::multifiltration::solve_ball_feasibility_nd;
 
-	m.doc() = "C++ core kernels for chalc.multifiltration.";
+	m.doc() = "C++ core kernels and engines for chalc.multifiltration.";
 
 	auto make_linear = [](const std::optional<Eigen::MatrixXd>& eq_a,
 	                      const std::optional<Eigen::VectorXd>& eq_b,
@@ -29,6 +177,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		};
 	};
 
+	// --- Stage 1: NLopt SLSQP feasibility & Euclidean projection solver ---
 	m.def(
 		 "pairwise_disks_compatible",
 		 [](const Eigen::MatrixXd& centers, const Eigen::VectorXd& radii) -> bool {
@@ -192,5 +341,288 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			py::arg("ineq_a") = std::nullopt,
 			py::arg("ineq_b") = std::nullopt,
 			py::call_guard<py::gil_scoped_release>()
+		)
+		// --- Stage 2: Grid primitives & closed-form DelCech helpers ---
+		.def(
+			"pareto_minimal",
+			[](const py::iterable& points) -> py::list {
+				std::vector<GridTuple> pts;
+				for (const py::handle item: points) {
+					pts.push_back(
+						py_tuple_to_grid_tuple(py::reinterpret_borrow<py::sequence>(item))
+					);
+				}
+				std::vector<GridTuple> res;
+				{
+					py::gil_scoped_release release;
+					res = pareto_minimal(std::move(pts));
+				}
+				return grid_tuples_to_py_list(res);
+			},
+			py::arg("points")
+		)
+		.def(
+			"intersect_staircases_2d",
+			[](const py::sequence& facet_corners, const int num_0, const int num_1) -> py::list {
+				std::vector<std::vector<GridTuple>> facets;
+				facets.reserve(facet_corners.size());
+				for (const py::handle item: facet_corners) {
+					facets.push_back(
+						py_list_to_grid_tuples(py::reinterpret_borrow<py::sequence>(item))
+					);
+				}
+				std::vector<GridTuple> res;
+				{
+					py::gil_scoped_release release;
+					res = intersect_staircases_2d(facets, num_0, num_1);
+				}
+				return grid_tuples_to_py_list(res);
+			},
+			py::arg("facet_corners"),
+			py::arg("num_axis_0"),
+			py::arg("num_axis_1")
+		)
+		.def(
+			"intersect_upper_sets_nd",
+			[](const py::sequence& facet_corners) -> py::list {
+				std::vector<std::vector<GridTuple>> facets;
+				facets.reserve(facet_corners.size());
+				for (const py::handle item: facet_corners) {
+					facets.push_back(
+						py_list_to_grid_tuples(py::reinterpret_borrow<py::sequence>(item))
+					);
+				}
+				std::vector<GridTuple> res;
+				{
+					py::gil_scoped_release release;
+					res = intersect_upper_sets_nd(facets);
+				}
+				return grid_tuples_to_py_list(res);
+			},
+			py::arg("facet_corners")
+		)
+		.def(
+			"corners_from_curve_2d",
+			[](const Eigen::VectorXd& axis_0,
+			   const Eigen::VectorXd& axis_1,
+			   const Eigen::VectorXd& r1_threshold,
+			   const double           r1_at_zero_r0,
+			   const double           r0_at_zero_r1,
+			   const bool             swapped) -> py::list {
+				std::vector<GridTuple> res;
+				{
+					py::gil_scoped_release release;
+					res = corners_from_curve_2d(
+						axis_0,
+						axis_1,
+						r1_threshold,
+						r1_at_zero_r0,
+						r0_at_zero_r1,
+						swapped
+					);
+				}
+				return grid_tuples_to_py_list(res);
+			},
+			py::arg("axis_0"),
+			py::arg("axis_1"),
+			py::arg("r1_threshold"),
+			py::arg("r1_at_zero_r0"),
+			py::arg("r0_at_zero_r1"),
+			py::kw_only(),
+			py::arg("swapped") = false
+		)
+		.def(
+			"disks_intersect_2d",
+			[](const Eigen::MatrixXd& centers, const Eigen::VectorXd& radii) -> bool {
+				return disks_intersect_2d(centers, radii);
+			},
+			py::arg("centers"),
+			py::arg("radii"),
+			py::call_guard<py::gil_scoped_release>()
+		)
+		.def(
+			"delcech_two_ball_dist_nd",
+			[](const Eigen::VectorXd& center_a,
+			   const Eigen::VectorXd& center_b,
+			   const Eigen::VectorXd& target,
+			   const Eigen::VectorXd& radii_a,
+			   const Eigen::VectorXd& radii_b) -> Eigen::VectorXd {
+				return delcech_two_ball_dist_nd(center_a, center_b, target, radii_a, radii_b);
+			},
+			py::arg("center_a"),
+			py::arg("center_b"),
+			py::arg("target"),
+			py::arg("radii_a"),
+			py::arg("radii_b"),
+			py::call_guard<py::gil_scoped_release>()
+		)
+		.def(
+			"delcech_three_ball_dist_nd",
+			[](const Eigen::MatrixXd& centers,
+			   const Eigen::VectorXd& radii,
+			   const Eigen::VectorXd& target) -> double {
+				return delcech_three_ball_dist_nd(centers, radii, target);
+			},
+			py::arg("centers"),
+			py::arg("radii"),
+			py::arg("target"),
+			py::call_guard<py::gil_scoped_release>()
+		)
+		.def(
+			"delcech_three_equal_ball_dist_nd",
+			[](const Eigen::MatrixXd& centers,
+			   const Eigen::VectorXd& radii_arr,
+			   const Eigen::VectorXd& target) -> Eigen::VectorXd {
+				return delcech_three_equal_ball_dist_nd(centers, radii_arr, target);
+			},
+			py::arg("centers"),
+			py::arg("radii_arr"),
+			py::arg("target"),
+			py::call_guard<py::gil_scoped_release>()
+		);
+
+	// --- Stage 2: C++ Multifiltration Engines ---
+	py::class_<ChromaticMultifiltrationBase>(m, "ChromaticMultifiltrationBase")
+		.def_property_readonly(
+			"base_complex",
+			static_cast<chalc::Filtration& (ChromaticMultifiltrationBase::*)() noexcept>(
+				&ChromaticMultifiltrationBase::base_complex
+			),
+			py::return_value_policy::reference_internal
+		)
+		.def_property_readonly("num_parameters", &ChromaticMultifiltrationBase::num_parameters)
+		.def_property_readonly("dimension", &ChromaticMultifiltrationBase::dimension)
+		.def("simplices_by_dim", &engine_simplices_by_dim_py)
+		.def(
+			"is_born",
+			[](const ChromaticMultifiltrationBase& self,
+			   const py::sequence&                 simplex,
+			   const Eigen::VectorXd&              radii) -> bool {
+				const auto             verts = sequence_to_int64(simplex);
+				py::gil_scoped_release release;
+				return self.is_born(verts, radii);
+			},
+			py::arg("simplex"),
+			py::arg("radii")
+		)
+		.def(
+			"filtration_at",
+			[](const ChromaticMultifiltrationBase& self,
+			   const Eigen::VectorXd&              radii) -> chalc::Filtration {
+				return self.filtration_at(radii);
+			},
+			py::arg("radii"),
+			py::call_guard<py::gil_scoped_release>()
+		)
+		.def(
+			"slice_along_ray",
+			[](const ChromaticMultifiltrationBase& self,
+			   const Eigen::VectorXd&              direction,
+			   const std::optional<double>         t_max,
+			   const double                        tol) -> chalc::Filtration {
+				return self.slice_along_ray(direction, t_max, tol);
+			},
+			py::arg("direction"),
+			py::kw_only(),
+			py::arg("t_max") = std::nullopt,
+			py::arg("tol")   = 1e-10,
+			py::call_guard<py::gil_scoped_release>()
+		)
+		.def(
+			"to_multicritical_grid",
+			&engine_to_multicritical_grid_py,
+			py::arg("axes"),
+			py::kw_only(),
+			py::arg("as_indices") = false
+		)
+		.def(
+			"pick_drop_colour",
+			[](const ChromaticMultifiltrationBase& self,
+			   const py::sequence&                 simplex,
+			   const std::vector<Eigen::VectorXd>& axes) -> std::optional<int> {
+				const auto            verts = sequence_to_int64(simplex);
+				std::optional<Colour> res;
+				{
+					py::gil_scoped_release release;
+					res = self.pick_drop_colour_for_verts(verts, axes);
+				}
+				if (!res.has_value()) {
+					return std::nullopt;
+				}
+				return static_cast<int>(*res);
+			},
+			py::arg("simplex"),
+			py::arg("axes")
+		)
+		.def(
+			"grid_corners_drop_axis",
+			[](const ChromaticMultifiltrationBase& self,
+			   const py::sequence&                 simplex,
+			   const int                           drop_col,
+			   const std::vector<Eigen::VectorXd>& axes) -> py::list {
+				if (drop_col < 0 || drop_col >= chalc::MAX_NUM_COLOURS) {
+					throw std::invalid_argument("Invalid drop_col.");
+				}
+				const auto             verts = sequence_to_int64(simplex);
+				std::vector<GridTuple> res;
+				{
+					py::gil_scoped_release release;
+					res = self.grid_corners_drop_axis_for_verts(
+						verts,
+						static_cast<Colour>(drop_col),
+						axes
+					);
+				}
+				return grid_tuples_to_py_list(res);
+			},
+			py::arg("simplex"),
+			py::arg("drop_col"),
+			py::arg("axes")
+		)
+		.def(
+			"minimal_grid_indices_nd",
+			[](const ChromaticMultifiltrationBase& self,
+			   const py::sequence&                 simplex,
+			   const std::vector<Eigen::VectorXd>& axes) -> py::list {
+				const auto             verts = sequence_to_int64(simplex);
+				std::vector<GridTuple> res;
+				{
+					py::gil_scoped_release release;
+					res = self.minimal_grid_indices_nd_for_verts(verts, axes);
+				}
+				return grid_tuples_to_py_list(res);
+			},
+			py::arg("simplex"),
+			py::arg("axes")
+		);
+
+	py::class_<DelRipsEngine, ChromaticMultifiltrationBase>(m, "DelRipsEngine")
+		.def(
+			py::init([](const Eigen::MatrixXd&                          points,
+			            const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr) {
+				std::vector<Colour> colours(
+					colours_arr.data(),
+					colours_arr.data() + colours_arr.size()
+				);
+				py::gil_scoped_release release;
+				return std::make_unique<DelRipsEngine>(points, std::move(colours));
+			}),
+			py::arg("points"),
+			py::arg("colours")
+		);
+
+	py::class_<DelCechEngine, ChromaticMultifiltrationBase>(m, "DelCechEngine")
+		.def(
+			py::init([](const Eigen::MatrixXd&                          points,
+			            const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr) {
+				std::vector<Colour> colours(
+					colours_arr.data(),
+					colours_arr.data() + colours_arr.size()
+				);
+				py::gil_scoped_release release;
+				return std::make_unique<DelCechEngine>(points, std::move(colours));
+			}),
+			py::arg("points"),
+			py::arg("colours")
 		);
 }
