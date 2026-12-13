@@ -113,6 +113,14 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		-> std::optional<double> override;
 
 	[[nodiscard]]
+	auto diagonal_birth_time(Index dim, Index id) const noexcept -> std::optional<double> override {
+		if (dim == 0) {
+			return 0.0;
+		}
+		return base_complex_.value_at(dim, id);
+	}
+
+	[[nodiscard]]
 	auto closed_form_ray_birth_interior(
 		Index                                    dim,
 		Index                                    id,
@@ -198,7 +206,8 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		Colour                                   col_1,
 		const Eigen::Ref<const Eigen::VectorXd>& axis_0,
 		const Eigen::Ref<const Eigen::VectorXd>& axis_1,
-		const AlphaPolyhedron&                   poly
+		const AlphaPolyhedron&                   poly,
+		double                                   t_diag
 	) const -> std::vector<GridTuple>;
 
 	// Monochromatic 1-parameter alpha radii indexed by [dim][id] (NaN for polychromatic).

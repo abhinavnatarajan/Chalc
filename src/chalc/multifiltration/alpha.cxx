@@ -1821,7 +1821,8 @@ auto AlphaEngine::grid_corners_alpha_edge_3d(
 	const Colour                             col_1,
 	const Eigen::Ref<const Eigen::VectorXd>& axis_0,
 	const Eigen::Ref<const Eigen::VectorXd>& axis_1,
-	const AlphaPolyhedron&                   poly
+	const AlphaPolyhedron&                   poly,
+	const double                             t_diag
 ) const -> std::vector<GridTuple> {
 	constexpr double inf      = std::numeric_limits<double>::infinity();
 	const Index      vert_0   = poly.colour_reps[0].second;
@@ -1833,6 +1834,11 @@ auto AlphaEngine::grid_corners_alpha_edge_3d(
 	const Index      vert_dst = swapped ? vert_0 : vert_1;
 	const Colour     col_src  = swapped ? col_1 : col_0;
 	const Colour     col_dst  = swapped ? col_0 : col_1;
+
+	const double max_dst = axis_dst[axis_dst.size() - 1];
+	if (std::max(axis_src[axis_src.size() - 1], max_dst) * (1.0 + DIAG_PRUNE_TOL) < t_diag) {
+		return {};
+	}
 
 	const Eigen::VectorXd c_src   = points_.col(static_cast<Eigen::Index>(vert_src)) - poly.anchor;
 	const Eigen::VectorXd c_dst   = points_.col(static_cast<Eigen::Index>(vert_dst)) - poly.anchor;
@@ -1869,7 +1875,6 @@ auto AlphaEngine::grid_corners_alpha_edge_3d(
 	}
 
 	Eigen::VectorXd r_dst_star = Eigen::VectorXd::Constant(axis_src.size(), inf);
-	const double    max_dst    = axis_dst[axis_dst.size() - 1];
 	Eigen::MatrixXd src_col(ambient_dim, 1);
 	src_col.col(0) = c_src;
 	Eigen::VectorXd                r_vec(1);
@@ -1878,6 +1883,9 @@ auto AlphaEngine::grid_corners_alpha_edge_3d(
 	for (Eigen::Index idx = 0; idx < axis_src.size(); ++idx) {
 		const double r_val = axis_src[idx];
 		if (!(r_val > 0.0) || r_val * (1.0 + GEOM_TOL) < r_min) {
+			continue;
+		}
+		if (std::max(r_val, max_dst) * (1.0 + DIAG_PRUNE_TOL) < t_diag) {
 			continue;
 		}
 		if ((r_val + max_dst) * (1.0 + GEOM_TOL) < dist_01) {
@@ -1970,7 +1978,15 @@ auto AlphaEngine::grid_corners_pair(
 			axis_0
 		);
 	} else {
-		return grid_corners_alpha_edge_3d(verts, col_0, col_1, axis_0, axis_1, poly);
+		return grid_corners_alpha_edge_3d(
+			verts,
+			col_0,
+			col_1,
+			axis_0,
+			axis_1,
+			poly,
+			base_complex_.value_at(dim, id)
+		);
 	}
 
 	const double r1_at_zero_r0 =

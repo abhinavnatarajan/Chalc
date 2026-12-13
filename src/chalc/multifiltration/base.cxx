@@ -606,6 +606,25 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 		return {};
 	}
 
+	const auto t_diag_opt  = diagonal_birth_time(dim, id);
+	const int  i_below_end = t_diag_opt.has_value()
+	                             ? lower_bound_index(axis_0, (*t_diag_opt) / (1.0 + DIAG_PRUNE_TOL))
+	                             : 0;
+	const int  j_below_end = t_diag_opt.has_value()
+	                             ? lower_bound_index(axis_1, (*t_diag_opt) / (1.0 + DIAG_PRUNE_TOL))
+	                             : 0;
+	const int  i_above_start =
+		t_diag_opt.has_value() ? lower_bound_index(axis_0, (*t_diag_opt) * (1.0 + DIAG_PRUNE_TOL))
+		                       : num_0;
+	const int j_above_start =
+		t_diag_opt.has_value() ? lower_bound_index(axis_1, (*t_diag_opt) * (1.0 + DIAG_PRUNE_TOL))
+		                       : num_1;
+
+	// Downward-square pruning: (-inf, t*)^2 cannot contain any born grid point.
+	if (t_diag_opt.has_value() && num_0 - 1 < i_below_end && num_1 - 1 < j_below_end) {
+		return {};
+	}
+
 	Eigen::VectorXd radii_buf  = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(num_parameters_));
 	auto            is_born_at = [&](const int idx_i, const int idx_j) -> bool {
 		radii_buf[col_0] = axis_0[idx_i];
@@ -613,16 +632,20 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 		return is_born_unchecked(dim, id, verts, radii_buf);
 	};
 
-	if (!is_born_at(num_0 - 1, num_1 - 1)) {
+	const bool top_right_guaranteed = (i_above_start < num_0 && j_above_start < num_1);
+	if (!top_right_guaranteed && !is_born_at(num_0 - 1, num_1 - 1)) {
 		return {};
 	}
 
+	const int init_lo_i = (num_1 - 1 < j_below_end) ? i_below_end : 0;
+	const int init_hi_i =
+		(num_1 - 1 >= j_above_start && i_above_start < num_0) ? i_above_start : (num_0 - 1);
 	const auto first_i = first_true_left(
 		[&](const int idx) {
 			return is_born_at(idx, num_1 - 1);
 		},
-		0,
-		num_0 - 1,
+		init_lo_i,
+		init_hi_i,
 		true
 	);
 	if (!first_i.has_value()) {
@@ -633,11 +656,17 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 	int                    idx_j = num_1 - 1;
 	std::vector<GridTuple> corners;
 	while (idx_i < num_0 && idx_j >= 0) {
-		idx_j = first_true_right(
+		// If axis_0[idx_i] >= t* and axis_1[j_above_start] >= t*, (idx_i, j_above_start) is born.
+		if (idx_i >= i_above_start && j_above_start < idx_j) {
+			idx_j = j_above_start;
+		}
+		// If axis_0[idx_i] < t*, any born j must satisfy axis_1[j] >= t* (j >= j_below_end).
+		const int j_lo = (idx_i < i_below_end) ? std::min(j_below_end, idx_j) : 0;
+		idx_j          = first_true_right(
 			[&](const int idx) {
 				return is_born_at(idx_i, idx);
 			},
-			0,
+			j_lo,
 			idx_j
 		);
 		corners.push_back(GridTuple::make_pair(idx_i, idx_j));
@@ -645,12 +674,20 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 			break;
 		}
 		--idx_j;
-		const auto next_i = first_true_left(
+		// If axis_1[idx_j] < t*, any born next_i must satisfy axis_0[next_i] >= t* (i >=
+		// i_below_end).
+		const int next_lo_i =
+			(idx_j < j_below_end) ? std::max(idx_i + 1, i_below_end) : (idx_i + 1);
+		const bool hi_known =
+			(idx_j >= j_above_start && i_above_start < num_0 && next_lo_i <= i_above_start);
+		const int  next_hi_i = hi_known ? i_above_start : (num_0 - 1);
+		const auto next_i    = first_true_left(
 			[&](const int idx) {
 				return is_born_at(idx, idx_j);
 			},
-			idx_i + 1,
-			num_0 - 1
+			next_lo_i,
+			next_hi_i,
+			hi_known
 		);
 		if (!next_i.has_value()) {
 			break;
@@ -711,11 +748,13 @@ auto ChromaticMultifiltrationBase::drop_axis_min_index(
 	const std::span<const Colour>              other_cols,
 	const std::array<double, MAX_NUM_COLOURS>& other_radii,
 	Eigen::VectorXd&                           radii_buf,
+	const int                                  lo_bound,
 	const int                                  hi_bound
 ) const -> std::optional<int> {
 	const int num_drop = static_cast<int>(drop_axis.size());
+	const int min_idx  = std::max(0, lo_bound);
 	const int max_idx  = std::min(hi_bound, num_drop - 1);
-	if (max_idx < 0) {
+	if (min_idx > max_idx) {
 		return std::nullopt;
 	}
 
@@ -726,13 +765,13 @@ auto ChromaticMultifiltrationBase::drop_axis_min_index(
 
 	for (const Colour col: other_cols) {
 		if (other_radii[col] == 0.0) {
-			return first_true_left(born_on_drop, 0, max_idx);
+			return first_true_left(born_on_drop, min_idx, max_idx);
 		}
 	}
 
 	const auto r_star_opt = min_radius_for_colour(dim, id, verts, drop_col, other_radii);
 	if (!r_star_opt.has_value()) {
-		return first_true_left(born_on_drop, 0, max_idx);
+		return first_true_left(born_on_drop, min_idx, max_idx);
 	}
 	const double r_star = *r_star_opt;
 	if (!std::isfinite(r_star)) {
@@ -746,7 +785,7 @@ auto ChromaticMultifiltrationBase::drop_axis_min_index(
 			j_min = upper_bound_index(drop_axis, 0.0);
 		}
 	}
-	if (j_min < num_drop) {
+	if (j_min <= max_idx) {
 		return j_min;
 	}
 	return std::nullopt;
@@ -780,6 +819,16 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 		return {};
 	}
 
+	const auto t_diag_opt = diagonal_birth_time(dim, id);
+	const int  j_below_end =
+		t_diag_opt.has_value()
+	        ? lower_bound_index(drop_axis, (*t_diag_opt) / (1.0 + DIAG_PRUNE_TOL))
+	        : 0;
+	const int j_above_start =
+		t_diag_opt.has_value()
+	        ? lower_bound_index(drop_axis, (*t_diag_opt) * (1.0 + DIAG_PRUNE_TOL))
+	        : num_drop;
+
 	Eigen::VectorXd                     radii_buf = Eigen::VectorXd::Zero(num_parameters_);
 	std::array<double, MAX_NUM_COLOURS> other_radii{};
 	std::vector<GridTuple>              candidates;
@@ -796,7 +845,9 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 
 		bool skip_row = (j_ub == 0);
 		if (!skip_row && !dominated_by_frontier(other_idx, zero_frontier)) {
-			bool has_negative = false;
+			bool   has_negative = false;
+			double max_other    = -std::numeric_limits<double>::infinity();
+			double min_other    = std::numeric_limits<double>::infinity();
 			for (uint8_t pos = 0; pos < num_other; ++pos) {
 				const Colour col = other_cols[pos];
 				const double val = axes[col][other_idx.coords[pos]];
@@ -806,32 +857,57 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 				}
 				other_radii[col] = val;
 				radii_buf[col]   = val;
+				max_other        = std::max(max_other, val);
+				min_other        = std::min(min_other, val);
 			}
 			if (!has_negative) {
-				const int  hi_bound = (j_ub < num_drop) ? j_ub : (num_drop - 1);
-				const auto j_min    = drop_axis_min_index(
-					dim,
-					id,
-					verts,
-					drop_col,
-					drop_axis,
-					other_cols,
-					other_radii,
-					radii_buf,
-					hi_bound
-				);
-				if (j_min.has_value() && *j_min < j_ub) {
-					j_ub = *j_min;
-					if (*j_min == 0) {
-						zero_frontier.push_back(other_idx);
+				const int max_useful_j = (j_ub < num_drop) ? (j_ub - 1) : (num_drop - 1);
+				bool      pruned_diag  = false;
+				int       lo_bound     = 0;
+				int       hi_bound     = max_useful_j;
+				if (t_diag_opt.has_value()) {
+					const double t_diag = *t_diag_opt;
+					// Every reachable point (other_vals, drop_axis[j]) with j <= max_useful_j lies
+					// strictly inside the empty downward box (-inf, t*)^s.
+					if (std::max(max_other, drop_axis[max_useful_j]) * (1.0 + DIAG_PRUNE_TOL) <
+					    t_diag) {
+						pruned_diag = true;
+					} else {
+						if (max_other * (1.0 + DIAG_PRUNE_TOL) < t_diag) {
+							lo_bound = j_below_end;
+						}
+						if (min_other >= t_diag * (1.0 + DIAG_PRUNE_TOL) &&
+						    j_above_start < hi_bound) {
+							hi_bound = j_above_start;
+						}
 					}
-					GridTuple full_corner;
-					full_corner.size = num_parameters_;
-					for (uint8_t pos = 0; pos < num_other; ++pos) {
-						full_corner.coords[other_cols[pos]] = other_idx.coords[pos];
+				}
+				if (!pruned_diag) {
+					const auto j_min = drop_axis_min_index(
+						dim,
+						id,
+						verts,
+						drop_col,
+						drop_axis,
+						other_cols,
+						other_radii,
+						radii_buf,
+						lo_bound,
+						hi_bound
+					);
+					if (j_min.has_value() && *j_min < j_ub) {
+						j_ub = *j_min;
+						if (*j_min == 0) {
+							zero_frontier.push_back(other_idx);
+						}
+						GridTuple full_corner;
+						full_corner.size = num_parameters_;
+						for (uint8_t pos = 0; pos < num_other; ++pos) {
+							full_corner.coords[other_cols[pos]] = other_idx.coords[pos];
+						}
+						full_corner.coords[drop_col] = *j_min;
+						candidates.push_back(full_corner);
 					}
-					full_corner.coords[drop_col] = *j_min;
-					candidates.push_back(full_corner);
 				}
 			}
 		}
@@ -954,6 +1030,18 @@ auto ChromaticMultifiltrationBase::grid_corners_simplex(
 ) const -> std::vector<GridTuple> {
 	std::array<Colour, MAX_NUM_COLOURS> present_buf{};
 	const auto                          present = present_colours(dim, id, present_buf);
+
+	// Downward-box pruning: if every present axis ends strictly below the 1-parameter diagonal
+	// birth time t*(sigma), sigma cannot be born anywhere on the grid.
+	if (const auto t_diag_opt = diagonal_birth_time(dim, id); t_diag_opt.has_value()) {
+		double max_grid_r = -std::numeric_limits<double>::infinity();
+		for (const Colour col: present) {
+			max_grid_r = std::max(max_grid_r, axes[col][axes[col].size() - 1]);
+		}
+		if (max_grid_r * (1.0 + DIAG_PRUNE_TOL) < *t_diag_opt) {
+			return {};
+		}
+	}
 
 	if (present.size() == 1) {
 		return grid_corners_mono(dim, id, verts, present[0], axes[present[0]]);

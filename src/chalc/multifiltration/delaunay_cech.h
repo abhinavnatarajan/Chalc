@@ -75,6 +75,9 @@ class DelCechEngine final : public ChromaticMultifiltrationBase {
 		-> std::optional<double> override;
 
 	[[nodiscard]]
+	auto diagonal_birth_time(Index dim, Index id) const noexcept -> std::optional<double> override;
+
+	[[nodiscard]]
 	auto closed_form_ray_birth_interior(
 		Index                                    dim,
 		Index                                    id,

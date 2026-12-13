@@ -743,3 +743,53 @@ def test_cpp_all_engines_validation_and_thread_safety() -> None:
 
 		with ThreadPoolExecutor(max_workers=8) as pool:
 			assert all(pool.map(_worker, range(24)))
+
+
+def _assert_grid_matches_is_born(mf: ChromaticMultifiltration, axes: list[np.ndarray]) -> None:
+	crit = mf.to_multicritical_grid(axes, as_indices=True)
+	for dim_simplices in mf.simplices_by_dim:
+		for verts in dim_simplices:
+			corners = crit.get(verts, [])
+			for idx_tuple in np.ndindex(*(ax.shape[0] for ax in axes)):
+				radii = [float(axes[k][idx_tuple[k]]) for k in range(len(axes))]
+				in_upper = any(all(c[k] <= idx_tuple[k] for k in range(len(axes))) for c in corners)
+				assert in_upper == mf.is_born(verts, radii)
+
+
+def test_diagonal_birth_pruning_truncated_and_asymmetric_2p_grids() -> None:
+	"""Verify t*(sigma) downward-box pruning and brackets match is_born on 2-param grids."""
+	rng = np.random.default_rng(19)
+	pts3 = rng.uniform(-1.0, 1.0, size=(3, 10))
+	cols3 = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+	grids_2p = [
+		[np.linspace(0.0, 0.45, 7), np.linspace(0.0, 0.45, 7)],
+		[np.linspace(0.0, 0.35, 6), np.linspace(0.0, 1.35, 8)],
+		[np.linspace(0.0, 1.35, 8), np.linspace(0.0, 0.35, 6)],
+	]
+	for cls in (
+		ChromaticAlphaMultifiltration,
+		ChromaticDelCechMultifiltration,
+		ChromaticDelRipsMultifiltration,
+	):
+		mf = cls(pts3, cols3)
+		for g0, g1 in grids_2p:
+			_assert_grid_matches_is_born(mf, [g0, g1])
+			crit = mf.to_multicritical_grid([g0, g1], as_indices=True)
+			# Directly stress narrowed brackets in _grid_corners_pair_generic on bichromatic edges.
+			for verts in mf.simplices_by_dim[1]:
+				if len({cols3[v] for v in verts}) == 2:
+					assert mf._grid_corners_pair_generic(verts, 0, 1, g0, g1) == crit.get(verts, [])
+
+
+def test_diagonal_birth_pruning_truncated_and_asymmetric_3p_grids() -> None:
+	"""Verify t*(sigma) pruning in _grid_corners_drop_axis on truncated/asymmetric 3-param grids."""
+	rng3c = np.random.default_rng(29)
+	pts3c = rng3c.uniform(-1.0, 1.0, size=(3, 9))
+	cols3c = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+	grids_3p = [
+		[np.linspace(0.0, 0.55, 5), np.linspace(0.0, 0.55, 5), np.linspace(0.0, 0.55, 5)],
+		[np.linspace(0.0, 0.45, 5), np.linspace(0.0, 0.45, 5), np.linspace(0.0, 1.25, 5)],
+	]
+	alpha_3c = ChromaticAlphaMultifiltration(pts3c, cols3c)
+	for axes in grids_3p:
+		_assert_grid_matches_is_born(alpha_3c, axes)

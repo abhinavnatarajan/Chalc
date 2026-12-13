@@ -14,6 +14,9 @@ namespace chalc::multifiltration {
 
 // Relative geometric tolerance shared across grid discretization and closed-form predicates.
 inline constexpr double GEOM_TOL = SOLVER_GEOM_TOL;
+// Conservative relative margin for 1-parameter diagonal birth pruning and bracket bounds
+// (strictly exceeds SOLVER_TOL = 1e-7 so pruning never discards a numerically feasible grid point).
+inline constexpr double DIAG_PRUNE_TOL = 1e-6;
 // Relative determinant / Gram-matrix conditioning cutoff for degeneracy detection.
 inline constexpr double DET_TOL = 1e-12;
 // Positive floor for local characteristic length scales to prevent division by zero.

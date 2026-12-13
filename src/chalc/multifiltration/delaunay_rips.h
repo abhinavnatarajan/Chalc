@@ -31,6 +31,17 @@ class DelRipsEngine final : public ChromaticMultifiltrationBase {
 		-> std::optional<double> override;
 
 	[[nodiscard]]
+	auto diagonal_birth_time(Index dim, Index id) const noexcept -> std::optional<double> override {
+		if (dim == 0) {
+			return 0.0;
+		}
+		if (dim == 1) {
+			return 0.5 * edge_len_[id];
+		}
+		return std::nullopt;
+	}
+
+	[[nodiscard]]
 	auto ray_birth_interior(
 		Index                                    dim,
 		Index                                    id,

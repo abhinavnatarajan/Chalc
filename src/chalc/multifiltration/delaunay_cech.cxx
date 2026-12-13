@@ -690,6 +690,26 @@ auto DelCechEngine::get_mono_radius(
 	return r;
 }
 
+auto DelCechEngine::diagonal_birth_time(const Index dim, const Index id) const noexcept
+	-> std::optional<double> {
+	if (dim == 0) {
+		return 0.0;
+	}
+	if (dim < mono_radius_by_dim_.size()) {
+		const double r = mono_radius_by_dim_[dim][id];
+		if (!std::isnan(r)) {
+			return r;
+		}
+	}
+	if (dim == 1) {
+		const auto verts = verts_of(1, id);
+		return 0.5 * (points_.col(static_cast<Eigen::Index>(verts[0])) -
+		              points_.col(static_cast<Eigen::Index>(verts[1])))
+		                 .norm();
+	}
+	return std::nullopt;
+}
+
 auto DelCechEngine::closed_form_ray_birth_interior(
 	const Index                              dim,
 	const Index                              id,

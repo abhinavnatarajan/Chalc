@@ -186,6 +186,16 @@ class ChromaticMultifiltrationBase {
 		return std::nullopt;
 	}
 
+	// Exact 1-parameter diagonal birth time t*(sigma) (smallest t >= 0 where sigma is born at
+	// (t, ..., t)), if available in O(1), or std::nullopt otherwise. Used for downward-box grid
+	// pruning and tighter monotone search brackets.
+	[[nodiscard]]
+	virtual auto diagonal_birth_time(Index dim, Index id) const noexcept -> std::optional<double> {
+		(void)dim;
+		(void)id;
+		return std::nullopt;
+	}
+
 	// Exact closed-form birth time along an interior ray (returns +inf if provably never born,
 	// or nullopt to fall back to binary search).
 	[[nodiscard]]
@@ -341,6 +351,7 @@ class ChromaticMultifiltrationBase {
 		std::span<const Colour>                    other_cols,
 		const std::array<double, MAX_NUM_COLOURS>& other_radii,
 		Eigen::VectorXd&                           radii_buf,
+		int                                        lo_bound,
 		int                                        hi_bound
 	) const -> std::optional<int>;
 
