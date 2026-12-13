@@ -37,6 +37,10 @@
 			"version>=": "4.2.0"
 		},
 		{
+			"name": "nlopt",
+			"version>=": "2.11.0"
+		},
+		{
 			"name": "tbb",
 			"version>=": "2022.1.0"
 		}

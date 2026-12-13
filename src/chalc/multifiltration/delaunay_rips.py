@@ -1,7 +1,7 @@
 r"""Multiparameter chromatic Delaunay--Rips filtration.
 
-Implements :class:`ChromaticDelRipsMultifiltration` for Section 4.3 of
-*Multiparameter Chromatic Filtrations* using the radius convention matching
+Implements :class:`ChromaticDelRipsMultifiltration`, the multiparameter chromatic
+Delaunay--Rips filtration, using the radius convention matching
 :func:`chalc.chromatic.delaunay_rips`. Because both the pairwise Vietoris--Rips edge
 condition and the boundary Voronoi condition decompose over edges, every simplex of
 dimension :math:`\ge 2` is determined purely by its codimension-1 facets, requiring zero
@@ -34,12 +34,11 @@ __all__ = ["ChromaticDelRipsMultifiltration"]
 
 
 class ChromaticDelRipsMultifiltration(ChromaticMultifiltration):
-	r"""Multiparameter chromatic Delaunay--Rips filtration (Section 4.3).
+	r"""Multiparameter chromatic Delaunay--Rips filtration.
 
 	Uses the radius convention matching :func:`chalc.chromatic.delaunay_rips`: an edge
 	:math:`\{x, y\} \in \mathrm{Del}(X, \mu)` enters on the interior when
-	:math:`\|x - y\|_2 \le r_{\mu(x)} + r_{\mu(y)}` (corresponding to
-	:math:`\mathrm{DelVR}_{2\mathbf{r}}(X, \mu)` in Section 2 of the manuscript). Along
+	:math:`\|x - y\|_2 \le r_{\mu(x)} + r_{\mu(y)}` (half the diameter threshold). Along
 	the diagonal :math:`\mathbf{r} = t\mathbf{1}` this matches
 	``chalc.chromatic.delaunay_rips`` to machine precision and satisfies the
 	interleaving:

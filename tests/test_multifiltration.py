@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 
 import numpy as np
@@ -15,6 +16,7 @@ from chalc.multifiltration import (
 	ChromaticDelCechMultifiltration,
 	ChromaticDelRipsMultifiltration,
 	ChromaticMultifiltration,
+	_core,
 	_solve_ball_feasibility_nd,
 )
 from chalc.multifiltration.alpha import _intersect_halfplanes_2d, _solve_affine_subspace
@@ -24,7 +26,6 @@ from chalc.multifiltration.delaunay_cech import (
 )
 
 HAS_MULTIPERS = importlib.util.find_spec("multipers") is not None
-HAS_SCIPY = importlib.util.find_spec("scipy") is not None
 
 
 def _sample_2d(seed: int = 42, n: int = 20) -> tuple[np.ndarray, list[int]]:
@@ -89,7 +90,6 @@ def test_diagonal_slice_matches_one_parameter_filtrations_1d() -> None:
 		)
 
 
-@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
 def test_diagonal_slice_and_asymmetric_radii_3d() -> None:
 	"""Verify 3D SLSQP predicates match 1-parameter filtrations and asymmetric radii."""
 	rng = np.random.default_rng(19)
@@ -202,7 +202,6 @@ def test_delrips_3d_grids_without_scipy() -> None:
 						assert in_upper == dr3c.is_born(verts, [r0, r1, r2])
 
 
-@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
 def test_3d_specializations_match_slsqp() -> None:
 	"""Verify 3D Alpha aff_dim reductions and DelCech 2/3-ball closed forms match SLSQP."""
 	rng = np.random.default_rng(19)
@@ -231,7 +230,6 @@ def test_3d_specializations_match_slsqp() -> None:
 					)
 
 
-@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
 def test_3d_2colour_grid_matches_direct_oracle() -> None:
 	"""Exhaustively verify 3D 2-parameter grids match is_born for every simplex (dims 0..4)."""
 	rng = np.random.default_rng(19)
@@ -256,7 +254,6 @@ def test_3d_2colour_grid_matches_direct_oracle() -> None:
 						assert in_upper == mf.is_born(verts, [r0, r1])
 
 
-@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
 def test_three_colour_3d_grid_dimension_drop() -> None:
 	"""Verify 3-colour 3D grid dimension drop matches direct is_born on all simplices."""
 	rng = np.random.default_rng(29)
@@ -312,7 +309,7 @@ def test_helly_three_colour_2d_grid() -> None:
 
 
 def test_boundary_parameter_support_example() -> None:
-	"""Reproduce Figure 4.2: Alpha_{infty q} restricts boundary support when r_1 = 0."""
+	"""Verify Alpha_{infty q} restricts boundary support when r_1 = 0."""
 	# a = (-1, 0), b = (1, 0) of colour 0; c = (-1, 1) of colour 1.
 	points = np.array([[-1.0, 1.0, -1.0], [0.0, 0.0, 1.0]])
 	colours = [0, 0, 1]
@@ -461,7 +458,6 @@ def test_scale_invariance_and_far_from_origin_2d() -> None:
 				)
 
 
-@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
 def test_scale_invariance_and_far_from_origin_3d() -> None:
 	"""3D Alpha and DelCech must be invariant under tiny scales and large coordinate offsets."""
 	rng = np.random.default_rng(19)
@@ -596,7 +592,6 @@ def test_closed_form_ray_births_non_diagonal() -> None:
 					assert not mf.is_born(simplex.vertices, (t - 1e-6) * q_arr)
 
 
-@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
 def test_3d_alpha_edge_and_delcech_tet_fast_paths_match_generic() -> None:
 	"""3D Alpha (1,1) edge curve and 3D DelCech (3,1) vectorized tet must match generic oracles."""
 	rng = np.random.default_rng(19)
@@ -639,7 +634,6 @@ def test_3d_alpha_edge_and_delcech_tet_fast_paths_match_generic() -> None:
 	assert checked_tets > 0
 
 
-@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
 def test_drop_axis_monotonicity_pruning_matches_brute_force() -> None:
 	"""_grid_corners_drop_axis with monotonicity pruning matches _minimal_grid_indices_nd."""
 	rng = np.random.default_rng(29)
@@ -663,3 +657,71 @@ def test_drop_axis_monotonicity_pruning_matches_brute_force() -> None:
 					fast = mf._grid_corners_drop_axis(verts, present, drop_col, axes)
 					brute = mf._minimal_grid_indices_nd(verts, present, axes)
 					assert fast == brute
+
+
+def test_cpp_solver_feasibility_projection_and_thread_safety() -> None:
+	"""Verify C++ NLopt solver handles feasibility, projection, empty polyhedra, and threads."""
+	# 1. Pure linear polyhedron projection onto unit cube [0, 1]^3.
+	ineq_a = np.array(
+		[[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]], dtype=np.float64
+	)
+	ineq_b = np.array([0, 1, 0, 1, 0, 1], dtype=np.float64)
+	empty_c = np.zeros((3, 0), dtype=np.float64)
+	empty_r = np.zeros(0, dtype=np.float64)
+	dist, y_opt = _core.project_onto_ball_poly_nd_with_point(
+		np.array([2.0, 3.0, -1.0]), empty_c, empty_r, ineq_a=ineq_a, ineq_b=ineq_b
+	)
+	assert dist == pytest.approx(math.sqrt(1.0 + 4.0 + 1.0), abs=1e-7)
+	assert y_opt is not None
+	np.testing.assert_allclose(y_opt, np.array([1.0, 1.0, 0.0]), atol=1e-6)
+
+	# 2. Empty linear polyhedron (x <= 0 and -x <= -1) certifies infeasibility cleanly.
+	bad_ineq_a = np.array([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float64)
+	bad_ineq_b = np.array([0.0, -1.0], dtype=np.float64)
+	assert not _core.solve_ball_feasibility_nd(
+		empty_c, empty_r, ineq_a=bad_ineq_a, ineq_b=bad_ineq_b
+	)
+	inf_dist, none_pt = _core.project_onto_ball_poly_nd_with_point(
+		np.zeros(3), empty_c, empty_r, ineq_a=bad_ineq_a, ineq_b=bad_ineq_b
+	)
+	assert math.isinf(inf_dist)
+	assert none_pt is None
+
+	# 3. Equality + ball intersection with warm start, scale invariance, and far-from-origin shift.
+	centers = np.array([[0.0, 2.0], [0.0, 0.0], [0.0, 0.0]], dtype=np.float64)
+	radii = np.array([1.5, 1.5], dtype=np.float64)
+	eq_a = np.array([[0.0, 0.0, 1.0]], dtype=np.float64)
+	eq_b = np.array([0.5], dtype=np.float64)
+	target = np.array([1.0, 2.0, 0.5], dtype=np.float64)
+	# Ball intersection on z=0.5 has x=1, y^2 <= 1.5^2 - 1^2 - 0.5^2 = 1.0 => y_opt = (1, 1, 0.5).
+	d_proj, pt_proj = _core.project_onto_ball_poly_nd_with_point(
+		target,
+		centers,
+		radii,
+		eq_a=eq_a,
+		eq_b=eq_b,
+		x0_hint=np.array([1.0, 0.2, 0.5]),
+	)
+	assert d_proj == pytest.approx(1.0, abs=1e-7)
+	assert pt_proj is not None
+	np.testing.assert_allclose(pt_proj, np.array([1.0, 1.0, 0.5]), atol=1e-6)
+
+	# 4. Concurrent multi-threaded execution (free-threaded safety check).
+	def _worker(offset: float) -> float:
+		shift = np.array([offset, -offset, 0.5 * offset], dtype=np.float64)
+		d_val, _ = _core.project_onto_ball_poly_nd_with_point(
+			target + shift,
+			centers + shift[:, None],
+			radii,
+			eq_a=eq_a,
+			eq_b=eq_b + eq_a @ shift,
+		)
+		return d_val
+
+	with ThreadPoolExecutor(max_workers=8) as pool:
+		results = list(pool.map(_worker, [float(k) * 1e3 for k in range(32)]))
+	assert all(math.isclose(val, 1.0, abs_tol=1e-6) for val in results)
+
+	# 5. Dimension mismatch raises ValueError (std::invalid_argument).
+	with pytest.raises(ValueError, match="radii"):
+		_core.solve_ball_feasibility_nd(centers, np.array([1.0], dtype=np.float64))

@@ -1,7 +1,7 @@
 r"""Multiparameter chromatic alpha filtration and Voronoi-polyhedron geometry helpers.
 
-Implements :class:`ChromaticAlphaMultifiltration` for Section 4.2 of
-*Multiparameter Chromatic Filtrations*:
+Implements :class:`ChromaticAlphaMultifiltration`, the multiparameter chromatic alpha
+filtration:
 
 .. math::
 
@@ -1411,7 +1411,7 @@ def _is_born_1d(
 
 
 class ChromaticAlphaMultifiltration(ChromaticMultifiltration):
-	r"""Multiparameter chromatic alpha filtration (Section 4.2).
+	r"""Multiparameter chromatic alpha filtration.
 
 	For a finite coloured point cloud :math:`(X, \mu)` in :math:`\mathbb{R}^d` with
 	:math:`s` colours and parameter vector :math:`\mathbf{r} \in \mathbb{R}_{\ge 0}^s`,

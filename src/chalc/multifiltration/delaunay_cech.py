@@ -1,7 +1,7 @@
 r"""Multiparameter chromatic Delaunay--Čech filtration and closed-form ball helpers.
 
-Implements :class:`ChromaticDelCechMultifiltration` for Section 4.3 of
-*Multiparameter Chromatic Filtrations*:
+Implements :class:`ChromaticDelCechMultifiltration`, the multiparameter chromatic
+Delaunay--Čech filtration:
 
 .. math::
 
@@ -658,7 +658,7 @@ def _delcech_three_equal_ball_dist_nd(
 
 
 class ChromaticDelCechMultifiltration(ChromaticMultifiltration):
-	r"""Multiparameter chromatic Delaunay--Čech filtration (Section 4.3).
+	r"""Multiparameter chromatic Delaunay--Čech filtration.
 
 	For a finite coloured point cloud :math:`(X, \mu)` in :math:`\mathbb{R}^d` with
 	:math:`s` colours and parameter vector :math:`\mathbf{r} \in \mathbb{R}_{\ge 0}^s`,
