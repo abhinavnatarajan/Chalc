@@ -523,3 +523,78 @@ def test_uint8_colour_array_accepted(method: str) -> None:
 		[colours[0], 99, colours[1], 99, colours[2], 99, colours[3], 99], dtype=np.uint8
 	)[::2]
 	assert _canonical_boundary_matrix(fn(points, strided_u8)) == expected
+
+
+@pytest.mark.parametrize("method", ["delaunay", "alpha", "delaunay_cech", "delaunay_rips"])
+@pytest.mark.parametrize("dup_colours", [[0, 0, 1], [0, 1, 1]])
+def test_duplicate_spatial_coordinates_raise(method: str, dup_colours: list[int]) -> None:
+	"""Duplicate spatial points must be rejected regardless of colour."""
+	dup_pts = np.array([[0.0, 0.0, 1.0], [0.5, 0.5, 0.0]], dtype=np.float64)
+	fn = getattr(ch.chromatic, method)
+	with pytest.raises(ValueError, match="duplicate"):
+		fn(dup_pts, dup_colours)
+
+
+@pytest.mark.parametrize("method", ["delaunay", "alpha", "delaunay_cech", "delaunay_rips"])
+@pytest.mark.parametrize("bad_val", [math.nan, math.inf, -math.inf])
+def test_non_finite_coordinates_raise(method: str, bad_val: float) -> None:
+	"""Non-finite spatial coordinates must be rejected across all builders."""
+	bad_pts = np.array([[0.0, bad_val, 1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+	fn = getattr(ch.chromatic, method)
+	with pytest.raises(ValueError, match="finite"):
+		fn(bad_pts, [0, 0, 1])
+
+
+@pytest.mark.parametrize("exact_precision", [False, True])
+@pytest.mark.parametrize("max_num_threads", [1, None])
+def test_intersect_with_cech_matches_delaunay_cech_and_custom_filtration(
+	*,
+	exact_precision: bool,
+	max_num_threads: int | None,
+) -> None:
+	"""intersect_with_cech mutates a Filtration in place with exact Čech filtration values."""
+	rng = np.random.default_rng(123)
+	pts = rng.uniform(-1.0, 1.0, size=(2, 35))
+	cols = rng.integers(0, 3, size=35).tolist()
+
+	filt = ch.chromatic.delaunay(pts, cols)
+	res = ch.chromatic.intersect_with_cech(
+		filt, pts, max_num_threads=max_num_threads, exact_precision=exact_precision
+	)
+	assert res is None
+	expected = ch.chromatic.delaunay_cech(
+		pts, cols, max_num_threads=max_num_threads, exact_precision=exact_precision
+	)
+	assert filt.is_filtration()
+	assert _canonical_boundary_matrix(filt) == _canonical_boundary_matrix(expected)
+
+	# Verify on a custom subset Filtration (triangle with known circumradius 1.0).
+	tri_pts = np.array(
+		[
+			[1.0, math.cos(2.0 * math.pi / 3.0), math.cos(4.0 * math.pi / 3.0)],
+			[0.0, math.sin(2.0 * math.pi / 3.0), math.sin(4.0 * math.pi / 3.0)],
+		],
+		dtype=np.float64,
+	)
+	custom = ch.filtration.Filtration(3, 2)
+	for edge in ([0, 1], [0, 2], [1, 2]):
+		custom.add_simplex(edge, 99.0)
+	custom.add_simplex([0, 1, 2], 99.0)
+	ch.chromatic.intersect_with_cech(
+		custom, tri_pts, max_num_threads=max_num_threads, exact_precision=exact_precision
+	)
+	assert custom.is_filtration()
+	assert all(custom.get_simplex([i]).filtration_value == 0.0 for i in range(3))
+	for edge in ([0, 1], [0, 2], [1, 2]):
+		assert math.isclose(custom.get_simplex(edge).filtration_value, math.sqrt(3.0) / 2.0)
+	assert math.isclose(custom.get_simplex([0, 1, 2]).filtration_value, 1.0)
+
+	# Validation errors.
+	with pytest.raises(ValueError, match="num_vertices"):
+		ch.chromatic.intersect_with_cech(custom, tri_pts[:, :2])
+	with pytest.raises(ValueError, match="positive"):
+		ch.chromatic.intersect_with_cech(custom, tri_pts, max_num_threads=0)
+	bad_tri = tri_pts.copy()
+	bad_tri[0, 1] = math.nan
+	with pytest.raises(ValueError, match="finite"):
+		ch.chromatic.intersect_with_cech(custom, bad_tri)

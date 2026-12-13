@@ -9,7 +9,14 @@ import numpy
 import numpy.typing
 import typing
 
-__all__: list[str] = ["MaxColoursChromatic", "alpha", "delaunay", "delaunay_cech", "delaunay_rips"]
+__all__: list[str] = [
+	"MaxColoursChromatic",
+	"alpha",
+	"delaunay",
+	"delaunay_cech",
+	"delaunay_rips",
+	"intersect_with_cech",
+]
 
 @typing.overload
 def alpha(
@@ -237,6 +244,36 @@ def delaunay_rips(
 
 	See Also:
 		:func:`alpha`, :func:`delaunay_cech`
+	"""
+
+def intersect_with_cech(
+	filtration: chalc.filtration.Filtration,
+	points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
+	*,
+	max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
+	exact_precision: bool = False,
+) -> None:
+	"""
+	Assign Čech filtration values in-place on an existing simplicial complex.
+
+	Args:
+		filtration : Existing :class:`chalc.filtration.Filtration` whose filtration values
+			will be overwritten in-place.
+		points : Numpy matrix of shape ``(d, filtration.num_vertices)`` whose columns are
+			the Euclidean coordinates of the vertices.
+		max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
+			If ``None``, the number of threads is chosen automatically by Intel OneAPI TBB.
+		exact_precision: Keyword-only flag selecting exact arithmetic vs. hybrid double
+			precision with automatic exact fallback (default ``False``).
+
+	Raises:
+		ValueError :
+			If ``points`` does not have ``filtration.num_vertices`` columns, has non-positive
+			ambient dimension, contains non-finite coordinates, or if ``max_num_threads`` is
+			non-positive.
+
+	See Also:
+		:func:`delaunay_cech`
 	"""
 
 MaxColoursChromatic: int = 16

@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 import importlib.util
+import math
 from itertools import pairwise
 
 import numpy as np
 import pytest
 
 import chalc as ch
-from chalc.multifiltration import ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration
+from chalc.multifiltration import (
+	ChromaticAlphaMultifiltration,
+	ChromaticDelCechMultifiltration,
+	ChromaticDelRipsMultifiltration,
+	ChromaticMultifiltration,
+	_solve_ball_feasibility_nd,
+)
+from chalc.multifiltration.alpha import _intersect_halfplanes_2d, _solve_affine_subspace
+from chalc.multifiltration.delaunay_cech import (
+	_delcech_three_ball_dist_nd,
+	_delcech_three_equal_ball_dist_nd,
+)
 
 HAS_MULTIPERS = importlib.util.find_spec("multipers") is not None
+HAS_SCIPY = importlib.util.find_spec("scipy") is not None
 
 
 def _sample_2d(seed: int = 42, n: int = 20) -> tuple[np.ndarray, list[int]]:
@@ -74,6 +87,228 @@ def test_diagonal_slice_matches_one_parameter_filtrations_1d() -> None:
 		assert delcech_diag.get_simplex(verts).filtration_value == pytest.approx(
 			delcech_1p.get_simplex(verts).filtration_value, abs=1e-8
 		)
+
+
+@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
+def test_diagonal_slice_and_asymmetric_radii_3d() -> None:
+	"""Verify 3D SLSQP predicates match 1-parameter filtrations and asymmetric radii."""
+	rng = np.random.default_rng(19)
+	points = rng.uniform(-1.0, 1.0, size=(3, 10))
+	colours = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+
+	alpha_1p = ch.chromatic.alpha(points, colours)
+	delcech_1p = ch.chromatic.delaunay_cech(points, colours)
+
+	alpha_mp = ChromaticAlphaMultifiltration(points, colours)
+	delcech_mp = ChromaticDelCechMultifiltration(points, colours)
+
+	alpha_diag = alpha_mp.slice_along_ray([1.0, 1.0], tol=1e-7)
+	delcech_diag = delcech_mp.slice_along_ray([1.0, 1.0], tol=1e-7)
+
+	assert len(alpha_diag) == len(alpha_1p)
+	assert len(delcech_diag) == len(delcech_1p)
+	for simplex in alpha_1p:
+		if simplex.dimension == 0:
+			continue
+		verts = simplex.vertices
+		assert alpha_diag.get_simplex(verts).filtration_value == pytest.approx(
+			simplex.filtration_value, abs=1e-5
+		)
+		assert delcech_diag.get_simplex(verts).filtration_value == pytest.approx(
+			delcech_1p.get_simplex(verts).filtration_value, abs=1e-5
+		)
+
+	# Deeply overlapping large radii (exercises strictly negative squared-slack optimum)
+	# and asymmetric radii must satisfy Alpha_r <= DelCech_r and match direct is_born
+	# (verifying Helly reduction on simplices of dimension > 3).
+	assert alpha_mp.dimension >= 4
+	for radii in ([0.4, 0.9], [0.9, 0.4], [5.0, 5.0]):
+		sub_a = alpha_mp.filtration_at(radii)
+		sub_dc = delcech_mp.filtration_at(radii)
+		assert sub_a.is_filtration()
+		assert sub_dc.is_filtration()
+		for simplex in sub_a:
+			assert simplex.vertices in sub_dc
+		for dim_simplices in delcech_mp.simplices_by_dim[1:]:
+			for verts in dim_simplices:
+				assert (list(verts) in sub_a) == alpha_mp.is_born(verts, radii)
+				assert (list(verts) in sub_dc) == delcech_mp.is_born(verts, radii)
+	# At radii [5.0, 5.0] on [-1, 1]^3, every simplex in Del(X, mu) should be born.
+	assert len(delcech_mp.filtration_at([5.0, 5.0])) == len(delcech_1p)
+	assert len(alpha_mp.filtration_at([5.0, 5.0])) == len(alpha_1p)
+
+
+def test_delrips_diagonal_and_interleaving() -> None:
+	"""Verify DelRips matches 1-parameter delaunay_rips and interleaves DelCech."""
+	for dim, n_pts, seed in ((1, 14, 7), (2, 20, 42), (3, 12, 19)):
+		rng = np.random.default_rng(seed)
+		points = rng.uniform(-1.0, 1.0, size=(dim, n_pts))
+		colours = rng.integers(0, 2, size=n_pts).tolist()
+		rips_1p = ch.chromatic.delaunay_rips(points, colours)
+		rips_diag = ChromaticDelRipsMultifiltration(points, colours).slice_along_ray([1.0, 1.0])
+		assert len(rips_diag) == len(rips_1p)
+		for simplex in rips_1p:
+			if simplex.dimension == 0:
+				continue
+			assert rips_diag.get_simplex(simplex.vertices).filtration_value == pytest.approx(
+				simplex.filtration_value, abs=1e-12
+			)
+
+	pts2, cols2 = _sample_2d(seed=42, n=18)
+	dc2 = ChromaticDelCechMultifiltration(pts2, cols2)
+	dr2 = ChromaticDelRipsMultifiltration(pts2, cols2)
+	delta_2d = float(np.sqrt(4.0 / 3.0))
+	for radii in ([0.35, 0.55], [0.6, 0.3], [0.45, 0.45]):
+		r_arr = np.asarray(radii, dtype=np.float64)
+		sub_dc = dc2.filtration_at(r_arr)
+		sub_dr = dr2.filtration_at(r_arr)
+		sub_dc_scaled = dc2.filtration_at(delta_2d * r_arr)
+		for simplex in sub_dc:
+			assert simplex.vertices in sub_dr
+		for simplex in sub_dr:
+			assert simplex.vertices in sub_dc_scaled
+
+
+def test_delrips_3d_grids_without_scipy() -> None:
+	"""Exhaustively verify DelRips 3D 2-colour and 3-colour grids match is_born."""
+	rng3 = np.random.default_rng(19)
+	pts3 = rng3.uniform(-1.0, 1.0, size=(3, 10))
+	cols3 = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+	dr3 = ChromaticDelRipsMultifiltration(pts3, cols3)
+	g0 = np.linspace(0.0, 1.3, 7)
+	g1 = np.linspace(0.0, 1.3, 6)
+	crit3 = dr3.to_multicritical_grid([g0, g1], as_indices=True)
+	for dim_simplices in dr3.simplices_by_dim:
+		for verts in dim_simplices:
+			corners = crit3.get(verts, [])
+			for i, r0 in enumerate(g0):
+				for j, r1 in enumerate(g1):
+					in_upper = any(ci <= i and cj <= j for ci, cj in corners)
+					assert in_upper == dr3.is_born(verts, [r0, r1])
+
+	rng3c = np.random.default_rng(29)
+	pts3c = rng3c.uniform(-1.0, 1.0, size=(3, 9))
+	cols3c = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+	dr3c = ChromaticDelRipsMultifiltration(pts3c, cols3c)
+	g3c = [np.linspace(0.0, 1.1, 4)] * 3
+	crit3c = dr3c.to_multicritical_grid(g3c, as_indices=True)
+	for dim_simplices in dr3c.simplices_by_dim:
+		for verts in dim_simplices:
+			corners = crit3c.get(verts, [])
+			for i, r0 in enumerate(g3c[0]):
+				for j, r1 in enumerate(g3c[1]):
+					for k, r2 in enumerate(g3c[2]):
+						in_upper = any(ci <= i and cj <= j and ck <= k for ci, cj, ck in corners)
+						assert in_upper == dr3c.is_born(verts, [r0, r1, r2])
+
+
+@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
+def test_3d_specializations_match_slsqp() -> None:
+	"""Verify 3D Alpha aff_dim reductions and DelCech 2/3-ball closed forms match SLSQP."""
+	rng = np.random.default_rng(19)
+	points = rng.uniform(-1.0, 1.0, size=(3, 10))
+	colours = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+
+	alpha_mp = ChromaticAlphaMultifiltration(points, colours)
+	delcech_mp = ChromaticDelCechMultifiltration(points, colours)
+
+	for verts in alpha_mp.simplices_by_dim[2]:
+		if len({colours[v] for v in verts}) == 2:
+			assert alpha_mp._get_poly(verts).aff_dim == 2  # noqa: SLF001
+	for verts in alpha_mp.simplices_by_dim[3]:
+		if len({colours[v] for v in verts}) == 2:
+			assert alpha_mp._get_poly(verts).aff_dim == 1  # noqa: SLF001
+
+	for radii in ([0.5, 0.8], [0.8, 0.5], [0.7, 0.7]):
+		r_vec = np.asarray(radii, dtype=np.float64)
+		for d in (2, 3):
+			for verts in delcech_mp.simplices_by_dim[d]:
+				if len({colours[v] for v in verts}) == 2:
+					centers = points[:, list(verts)]
+					s_radii = np.array([r_vec[colours[v]] for v in verts], dtype=np.float64)
+					assert delcech_mp.is_born(verts, r_vec) == _solve_ball_feasibility_nd(
+						centers, s_radii
+					)
+
+
+@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
+def test_3d_2colour_grid_matches_direct_oracle() -> None:
+	"""Exhaustively verify 3D 2-parameter grids match is_born for every simplex (dims 0..4)."""
+	rng = np.random.default_rng(19)
+	points = rng.uniform(-1.0, 1.0, size=(3, 10))
+	colours = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+	g0 = np.linspace(0.0, 1.3, 6)
+	g1 = np.linspace(0.0, 1.3, 5)
+
+	for cls in (
+		ChromaticAlphaMultifiltration,
+		ChromaticDelCechMultifiltration,
+		ChromaticDelRipsMultifiltration,
+	):
+		mf = cls(points, colours)
+		crit = mf.to_multicritical_grid([g0, g1], as_indices=True)
+		for dim_simplices in mf.simplices_by_dim:
+			for verts in dim_simplices:
+				corners = crit.get(verts, [])
+				for i, r0 in enumerate(g0):
+					for j, r1 in enumerate(g1):
+						in_upper = any(ci <= i and cj <= j for ci, cj in corners)
+						assert in_upper == mf.is_born(verts, [r0, r1])
+
+
+@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
+def test_three_colour_3d_grid_dimension_drop() -> None:
+	"""Verify 3-colour 3D grid dimension drop matches direct is_born on all simplices."""
+	rng = np.random.default_rng(29)
+	points = rng.uniform(-1.0, 1.0, size=(3, 9))
+	colours = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+	grid = [np.linspace(0.0, 1.1, 4), np.linspace(0.0, 1.1, 4), np.linspace(0.0, 1.1, 4)]
+
+	for cls in (
+		ChromaticAlphaMultifiltration,
+		ChromaticDelCechMultifiltration,
+		ChromaticDelRipsMultifiltration,
+	):
+		mf = cls(points, colours)
+		assert mf.dimension >= 4
+		crit = mf.to_multicritical_grid(grid, as_indices=True)
+		for dim_simplices in mf.simplices_by_dim:
+			for verts in dim_simplices:
+				corners = crit.get(verts, [])
+				for i, r0 in enumerate(grid[0]):
+					for j, r1 in enumerate(grid[1]):
+						for k, r2 in enumerate(grid[2]):
+							in_upper = any(
+								ci <= i and cj <= j and ck <= k for ci, cj, ck in corners
+							)
+							assert in_upper == mf.is_born(verts, [r0, r1, r2])
+
+
+def test_helly_three_colour_2d_grid() -> None:
+	"""Verify 3-colour 2D grid dimension drop and Helly match direct is_born on all simplices."""
+	rng = np.random.default_rng(23)
+	points = rng.uniform(-1.0, 1.0, size=(2, 12))
+	colours = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]
+	grid = [np.linspace(0.0, 0.9, 4)] * 3
+
+	for cls in (
+		ChromaticAlphaMultifiltration,
+		ChromaticDelCechMultifiltration,
+		ChromaticDelRipsMultifiltration,
+	):
+		mf = cls(points, colours)
+		assert mf.dimension >= 3
+		crit = mf.to_multicritical_grid(grid, as_indices=True)
+		for dim_simplices in mf.simplices_by_dim:
+			for verts in dim_simplices:
+				corners = crit.get(verts, [])
+				for i, r0 in enumerate(grid[0]):
+					for j, r1 in enumerate(grid[1]):
+						for k, r2 in enumerate(grid[2]):
+							in_upper = any(
+								ci <= i and cj <= j and ck <= k for ci, cj, ck in corners
+							)
+							assert in_upper == mf.is_born(verts, [r0, r1, r2])
 
 
 def test_boundary_parameter_support_example() -> None:
@@ -180,3 +415,251 @@ def test_multipers_homotopy_equivalence_alpha_vs_delcech() -> None:
 	for deg in (0, 1):
 		np.testing.assert_array_equal(sm_r_a[deg][0], sm_r_dc[deg][0])
 		np.testing.assert_array_equal(sm_r_a[deg][1], sm_r_dc[deg][1])
+
+
+def test_input_validation_errors() -> None:
+	"""Verify invalid inputs raise ValueError in __init__, filtration_at, and slice_along_ray."""
+	with pytest.raises(ValueError, match="Ambient dimension"):
+		ChromaticDelCechMultifiltration(np.empty((0, 3), dtype=np.float64), [0, 1, 0])
+
+	dup_pts = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+	with pytest.raises(ValueError, match="duplicate"):
+		ChromaticAlphaMultifiltration(dup_pts, [0, 1, 0])
+
+	pts, cols = _sample_2d(seed=5, n=8)
+	mf = ChromaticAlphaMultifiltration(pts, cols)
+	with pytest.raises(ValueError, match="non-negative"):
+		mf.filtration_at([-0.1, 0.5])
+	with pytest.raises(ValueError, match="non-negative"):
+		mf.slice_along_ray([1.0, 1.0], t_max=-0.5)
+
+
+def test_scale_invariance_and_far_from_origin_2d() -> None:
+	"""2D Alpha and DelCech must be invariant under tiny/large scales and large translations."""
+	pts_base, cols = _sample_2d(seed=17, n=14)
+	g_base = [np.linspace(0.0, 1.0, 10), np.linspace(0.0, 1.0, 9)]
+
+	for cls in (ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration):
+		ref_mf = cls(pts_base, cols)
+		ref_grid = ref_mf.to_multicritical_grid(g_base, as_indices=True)
+		ref_diag = ref_mf.slice_along_ray([1.0, 1.0], tol=1e-10)
+
+		for scale, shift in ((1e-5, 0.0), (1e4, 0.0), (1.0, 1e6)):
+			pts_mod = pts_base * scale + shift
+			mf = cls(pts_mod, cols)
+			g_mod = [g_base[0] * scale, g_base[1] * scale]
+			mod_grid = mf.to_multicritical_grid(g_mod, as_indices=True)
+			assert mod_grid == ref_grid
+
+			mod_diag = mf.slice_along_ray([1.0, 1.0], tol=1e-10 * scale)
+			for simplex in ref_diag:
+				if simplex.dimension == 0:
+					continue
+				val = mod_diag.get_simplex(simplex.vertices).filtration_value
+				assert val == pytest.approx(
+					simplex.filtration_value * scale, rel=1e-6, abs=1e-9 * scale
+				)
+
+
+@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
+def test_scale_invariance_and_far_from_origin_3d() -> None:
+	"""3D Alpha and DelCech must be invariant under tiny scales and large coordinate offsets."""
+	rng = np.random.default_rng(19)
+	pts_base = rng.uniform(-1.0, 1.0, size=(3, 10))
+	cols = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+	g_base = [np.linspace(0.0, 1.3, 6), np.linspace(0.0, 1.3, 5)]
+
+	for cls in (ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration):
+		ref_mf = cls(pts_base, cols)
+		ref_grid = ref_mf.to_multicritical_grid(g_base, as_indices=True)
+
+		for scale, shift in ((1e-5, 0.0), (1.0, 1e6)):
+			pts_mod = pts_base * scale + shift
+			mf = cls(pts_mod, cols)
+			g_mod = [g_base[0] * scale, g_base[1] * scale]
+			assert mf.to_multicritical_grid(g_mod, as_indices=True) == ref_grid
+
+
+def test_halfplane_pruning_2d() -> None:
+	"""Verify _intersect_halfplanes_2d prunes redundant halfplanes and handles degeneracies."""
+	# 1. Unit square [0, 1]^2 plus a far redundant halfplane and a corner-tangent at (1, 1).
+	s2 = math.sqrt(0.5)
+	sq_n = np.array(
+		[[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0], [1.0, 0.0], [s2, s2]],
+		dtype=np.float64,
+	)
+	sq_b = np.array([0.0, 1.0, 0.0, 1.0, 5.0, 2.0 * s2], dtype=np.float64)
+	res_sq = _intersect_halfplanes_2d(sq_n, sq_b)
+	assert res_sq is not None
+	act_n, _act_b, verts = res_sq
+	assert act_n.shape[0] == 4
+	assert verts.shape[0] == 4
+
+	# 2. Unbounded first quadrant x >= 0, y >= 0 plus corner-tangent x + y >= 0.
+	q_n = np.array([[-1.0, 0.0], [0.0, -1.0], [-s2, -s2]], dtype=np.float64)
+	q_b = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+	res_q = _intersect_halfplanes_2d(q_n, q_b)
+	assert res_q is not None
+	act_qn, _act_qb, q_verts = res_q
+	assert act_qn.shape[0] == 2
+	assert q_verts.shape[0] == 1
+
+	# 3. Degenerate 1D pinched segment: 0 <= x <= 1, y == 0.
+	seg_n = np.array([[-1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, -1.0]], dtype=np.float64)
+	seg_b = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float64)
+	res_seg = _intersect_halfplanes_2d(seg_n, seg_b)
+	assert res_seg is not None
+	act_sn, _act_sb, seg_verts = res_seg
+	assert act_sn.shape[0] == 4
+	assert seg_verts.shape[0] == 2
+
+	# 4. Degenerate 0D single point: x >= 0, y >= 0, (x + y)/sqrt(2) <= 0.
+	pt_n = np.array([[-1.0, 0.0], [0.0, -1.0], [s2, s2]], dtype=np.float64)
+	pt_b = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+	res_pt = _intersect_halfplanes_2d(pt_n, pt_b)
+	assert res_pt is not None
+	act_pn, _act_pb, pt_verts = res_pt
+	assert act_pn.shape[0] == 3
+	assert pt_verts.shape[0] == 1
+
+	# 5. Contradictory opposite parallel halfplanes: x <= 0 and -x <= -1.
+	bad_n = np.array([[1.0, 0.0], [-1.0, 0.0]], dtype=np.float64)
+	bad_b = np.array([0.0, -1.0], dtype=np.float64)
+	assert _intersect_halfplanes_2d(bad_n, bad_b) is None
+
+
+def test_overdetermined_affine_subspace_consistency() -> None:
+	"""_solve_affine_subspace detects inconsistent overdetermined systems."""
+	s2 = math.sqrt(0.5)
+	eq_a = np.array([[1.0, 0.0], [0.0, 1.0], [s2, s2]], dtype=np.float64)
+	assert _solve_affine_subspace(eq_a, np.array([0.0, 0.0, 1.0]), 2, 1.0) is None
+	sol = _solve_affine_subspace(eq_a, np.array([1.0, 1.0, 2.0 * s2]), 2, 1.0)
+	assert sol is not None
+	rank, y0, q_basis = sol
+	assert rank == 2
+	assert q_basis is None
+	np.testing.assert_allclose(y0, np.array([1.0, 1.0]), atol=1e-12)
+
+
+def test_not_implemented_base_hooks_fallback() -> None:
+	"""Minimal ChromaticMultifiltration subclass works via NotImplementedError hook fallbacks."""
+
+	class _MinimalDelRips(ChromaticMultifiltration):
+		def _is_born_interior(self, verts: tuple[int, ...], radii: np.ndarray) -> bool:
+			for i in range(len(verts)):
+				vi = verts[i]
+				ri = float(radii[self._colours[vi]])
+				for j in range(i + 1, len(verts)):
+					vj = verts[j]
+					rj = float(radii[self._colours[vj]])
+					if (
+						float(np.linalg.norm(self._points[:, vi] - self._points[:, vj]))
+						> ri + rj + 1e-11
+					):
+						return False
+			return True
+
+	pts, cols = _sample_2d(seed=7, n=10)
+	minimal = _MinimalDelRips(pts, cols)
+	ref = ChromaticDelRipsMultifiltration(pts, cols)
+
+	g = [np.linspace(0.0, 1.0, 8), np.linspace(0.0, 1.0, 7)]
+	assert minimal.to_multicritical_grid(g, as_indices=True) == ref.to_multicritical_grid(
+		g, as_indices=True
+	)
+	sliced = minimal.slice_along_ray([1.0, 1.5], tol=1e-9)
+	sliced_ref = ref.slice_along_ray([1.0, 1.5], tol=1e-9)
+	assert len(sliced) == len(sliced_ref)
+	for simplex in sliced_ref:
+		if simplex.dimension == 0:
+			continue
+		assert sliced.get_simplex(simplex.vertices).filtration_value == pytest.approx(
+			simplex.filtration_value, abs=1e-7
+		)
+
+
+def test_closed_form_ray_births_non_diagonal() -> None:
+	"""Closed-form ray births (mono, DelCech bichromatic edges, Alpha aff_dim=0) match is_born."""
+	pts, cols = _sample_2d(seed=42, n=16)
+	for cls in (ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration):
+		mf = cls(pts, cols)
+		for q in ([1.0, 2.5], [2.0, 0.5], [0.0, 1.0]):
+			q_arr = np.asarray(q, dtype=np.float64)
+			sliced = mf.slice_along_ray(q_arr, tol=1e-10)
+			assert sliced.is_filtration()
+			for simplex in sliced:
+				if simplex.dimension == 0:
+					continue
+				t = simplex.filtration_value
+				assert mf.is_born(simplex.vertices, (t + 1e-6) * q_arr)
+				if t > 1e-5:
+					assert not mf.is_born(simplex.vertices, (t - 1e-6) * q_arr)
+
+
+@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
+def test_3d_alpha_edge_and_delcech_tet_fast_paths_match_generic() -> None:
+	"""3D Alpha (1,1) edge curve and 3D DelCech (3,1) vectorized tet must match generic oracles."""
+	rng = np.random.default_rng(19)
+	pts = rng.uniform(-1.0, 1.0, size=(3, 12))
+	cols = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+	g0 = np.linspace(0.0, 1.4, 11)
+	g1 = np.linspace(0.0, 1.4, 10)
+
+	alpha_mp = ChromaticAlphaMultifiltration(pts, cols)
+	checked_edges = 0
+	for verts in alpha_mp.simplices_by_dim[1]:
+		if len({cols[v] for v in verts}) == 2:
+			fast = alpha_mp._grid_corners_pair(verts, 0, 1, g0, g1)  # noqa: SLF001
+			generic = alpha_mp._grid_corners_pair_generic(verts, 0, 1, g0, g1)  # noqa: SLF001
+			assert fast == generic
+			checked_edges += 1
+	assert checked_edges > 0
+
+	delcech_mp = ChromaticDelCechMultifiltration(pts, cols)
+	r_arr = np.linspace(0.0, 1.4, 15)
+	checked_tets = 0
+	for verts in delcech_mp.simplices_by_dim[3]:
+		v0 = [v for v in verts if cols[v] == 0]
+		v1 = [v for v in verts if cols[v] == 1]
+		if len(v0) == 3 and len(v1) == 1:
+			vec_d = _delcech_three_equal_ball_dist_nd(pts[:, v0], r_arr, pts[:, v1[0]])
+			for idx, r_val in enumerate(r_arr):
+				scalar_d = (
+					math.inf
+					if r_val <= 0.0
+					else _delcech_three_ball_dist_nd(
+						pts[:, v0], np.array([r_val, r_val, r_val]), pts[:, v1[0]]
+					)
+				)
+				if math.isinf(scalar_d):
+					assert math.isinf(vec_d[idx])
+				else:
+					assert float(vec_d[idx]) == pytest.approx(scalar_d, abs=1e-10)
+			checked_tets += 1
+	assert checked_tets > 0
+
+
+@pytest.mark.skipif(not HAS_SCIPY, reason="scipy not installed in this Python environment")
+def test_drop_axis_monotonicity_pruning_matches_brute_force() -> None:
+	"""_grid_corners_drop_axis with monotonicity pruning matches _minimal_grid_indices_nd."""
+	rng = np.random.default_rng(29)
+	pts = rng.uniform(-1.0, 1.0, size=(3, 9))
+	cols = [0, 0, 0, 1, 1, 1, 2, 2, 2]
+	grids = [
+		[np.linspace(0.0, 1.1, 5), np.linspace(0.0, 1.1, 5), np.linspace(0.0, 1.1, 5)],
+		[np.linspace(0.1, 1.1, 5), np.linspace(0.1, 1.1, 5), np.linspace(0.1, 1.1, 5)],
+	]
+	for cls in (ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration):
+		mf = cls(pts, cols)
+		for axes in grids:
+			for d in (2, 3):
+				for verts in mf.simplices_by_dim[d]:
+					present = sorted({cols[v] for v in verts})
+					if len(present) != 3:
+						continue
+					drop_col = mf._pick_drop_colour(verts, present, axes)
+					if drop_col is None:
+						continue
+					fast = mf._grid_corners_drop_axis(verts, present, drop_col, axes)
+					brute = mf._minimal_grid_indices_nd(verts, present, axes)
+					assert fast == brute

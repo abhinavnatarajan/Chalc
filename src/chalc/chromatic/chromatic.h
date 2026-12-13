@@ -56,6 +56,20 @@ auto alpha_parallel(
 	const std::optional<int> max_num_threads = std::nullopt
 ) -> Filtration;
 
+// Compute Čech filtration values in-place on an existing simplicial complex (single-threaded).
+template <ArithmeticPrecision Precision = ArithmeticPrecision::EXACT>
+void intersect_with_cech(Filtration& filt, const Eigen::MatrixXd& points);
+
+// Compute Čech filtration values in-place on an existing simplicial complex with TBB
+// parallelisation. Produces bitwise-identical filtration values to
+// intersect_with_cech<Precision> for both EXACT and DOUBLE precision modes.
+template <ArithmeticPrecision Precision = ArithmeticPrecision::EXACT>
+void intersect_with_cech_parallel(
+	Filtration&              filt,
+	const Eigen::MatrixXd&   points,
+	const std::optional<int> max_num_threads = std::nullopt
+);
+
 // Compute the chromatic Delaunay--Čech filtration (single-threaded).
 template <ArithmeticPrecision Precision = ArithmeticPrecision::EXACT>
 auto delaunay_cech(const Eigen::MatrixXd& points, std::span<const Colour> colours) -> Filtration;

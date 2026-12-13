@@ -16,6 +16,8 @@ PYBIND11_MODULE(chromatic, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::delaunay_cech_parallel;
 	using chalc::delaunay_rips;
 	using chalc::delaunay_rips_parallel;
+	using chalc::intersect_with_cech;
+	using chalc::intersect_with_cech_parallel;
 	using chalc::MAX_NUM_COLOURS;
 	using std::span;
 	using std::vector;
@@ -415,6 +417,62 @@ See Also:
 )docstring",
 			py::arg("points"),
 			py::arg("colours"),
+			py::kw_only(),
+			py::arg("max_num_threads") = py::none(),
+			py::arg("exact_precision") = false
+		)
+		.def(
+			"intersect_with_cech",
+			[](chalc::Filtration&       filtration,
+			   const Eigen::MatrixXd&   points,
+			   const std::optional<int> max_num_threads,
+			   const bool               exact_precision) -> void {
+				if (exact_precision) {
+					if (max_num_threads == 1) {
+						intersect_with_cech<ArithmeticPrecision::EXACT>(filtration, points);
+					} else {
+						intersect_with_cech_parallel<ArithmeticPrecision::EXACT>(
+							filtration,
+							points,
+							max_num_threads
+						);
+					}
+					return;
+				}
+				if (max_num_threads == 1) {
+					intersect_with_cech<ArithmeticPrecision::DOUBLE>(filtration, points);
+				} else {
+					intersect_with_cech_parallel<ArithmeticPrecision::DOUBLE>(
+						filtration,
+						points,
+						max_num_threads
+					);
+				}
+			},
+			R"docstring(Assign Čech filtration values in-place on an existing simplicial complex.
+
+Args:
+	filtration : Existing :class:`chalc.filtration.Filtration` whose filtration values
+		will be overwritten in-place.
+	points : Numpy matrix of shape ``(d, filtration.num_vertices)`` whose columns are
+		the Euclidean coordinates of the vertices.
+	max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
+		If ``None``, the number of threads is chosen automatically by Intel OneAPI TBB.
+	exact_precision: Keyword-only flag selecting exact arithmetic vs. hybrid double
+		precision with automatic exact fallback (default ``False``).
+
+Raises:
+	ValueError :
+		If ``points`` does not have ``filtration.num_vertices`` columns, has non-positive
+		ambient dimension, contains non-finite coordinates, or if ``max_num_threads`` is
+		non-positive.
+
+See Also:
+	:func:`delaunay_cech`
+
+)docstring",
+			py::arg("filtration"),
+			py::arg("points"),
 			py::kw_only(),
 			py::arg("max_num_threads") = py::none(),
 			py::arg("exact_precision") = false

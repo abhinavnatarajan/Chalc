@@ -971,6 +971,58 @@ void fill_delaunay_cech_serial(const MatrixXd& points, Filtration& delX) {
 
 namespace chalc {
 
+// Validate that all coordinates in X are finite and that no two columns share identical
+// spatial coordinates (regardless of colour).
+void validate_unique_finite_points(const MatrixXd& X) {
+	const Eigen::Index n = X.cols();
+	if (n == 0) {
+		return;
+	}
+	const Eigen::Index d = X.rows();
+	if (d <= 0) {
+		throw domain_error("Ambient dimension of points must be positive.");
+	}
+	if (!X.allFinite()) {
+		throw domain_error("Point coordinates must be finite.");
+	}
+	if (n <= 1) {
+		return;
+	}
+	vector<Eigen::Index> order(static_cast<size_t>(n));
+	std::iota(order.begin(), order.end(), Eigen::Index{0});
+	auto col_less = [&](const Eigen::Index a, const Eigen::Index b) -> bool {
+		for (Eigen::Index r = 0; r < d; ++r) {
+			const double va = X(r, a);
+			const double vb = X(r, b);
+			if (va != vb) {
+				return va < vb;
+			}
+		}
+		return false;
+	};
+	sort(order, col_less);
+	for (size_t i = 1; i < order.size(); ++i) {
+		if (X.col(order[i - 1]) == X.col(order[i])) {
+			throw domain_error("Input point cloud must not contain duplicate points.");
+		}
+	}
+}
+
+void validate_cech_inputs(const Filtration& filt, const MatrixXd& points) {
+	if (points.cols() < 0 || !std::cmp_equal(points.cols(), filt.num_vertices())) {
+		throw domain_error("Number of points must match filtration.num_vertices().");
+	}
+	if (points.cols() == 0) {
+		return;
+	}
+	if (points.rows() <= 0) {
+		throw domain_error("Ambient dimension of points must be positive.");
+	}
+	if (!points.allFinite()) {
+		throw domain_error("Point coordinates must be finite.");
+	}
+}
+
 // Create a Delaunay triangulation from a collection of coordinate vectors.
 template <typename Concurrency_tag>
 auto delaunay(const MatrixXd& X, const span<const Colour> colours) -> Filtration {
@@ -983,6 +1035,7 @@ auto delaunay(const MatrixXd& X, const span<const Colour> colours) -> Filtration
 	if (X.cols() == 0) {
 		return Filtration{0, 0};
 	}
+	validate_unique_finite_points(X);
 
 	// Chromatic lift of the point cloud (validates raw colour labels < MAX_NUM_COLOURS).
 	const MatrixXd Y(chromatic_lift(X, colours));
@@ -1201,32 +1254,38 @@ auto alpha_parallel(
 	return delX;
 }
 
-// Create the chromatic Delaunay--Čech filtration (single-threaded).
+// Compute Čech filtration values in-place on an existing simplicial complex (single-threaded).
 template <ArithmeticPrecision Precision>
-auto delaunay_cech(const MatrixXd& points, const span<const Colour> colours) -> Filtration {
-	Filtration delX(delaunay(points, colours));
-	fill_delaunay_cech_serial<Precision>(points, delX);
-	return delX;
+void intersect_with_cech(Filtration& filt, const MatrixXd& points) {
+	validate_cech_inputs(filt, points);
+	for (const Index v: std::views::iota(Index{0}, filt.num_vertices())) {
+		filt.value_at(0, v) = 0.0;
+	}
+	fill_delaunay_cech_serial<Precision>(points, filt);
 }
 
-// Create the chromatic Delaunay--Čech filtration with parallelisation.
+// Compute Čech filtration values in-place on an existing simplicial complex with parallelisation.
 template <ArithmeticPrecision Precision>
-auto delaunay_cech_parallel(
+void intersect_with_cech_parallel(
+	Filtration&              filt,
 	const MatrixXd&          points,
-	const span<const Colour> colours,
 	const std::optional<int> max_num_threads
-) -> Filtration {
+) {
 	if (max_num_threads.has_value() && *max_num_threads <= 0) {
 		throw domain_error("max_num_threads must be positive.");
 	}
-	Filtration delX(delaunay<CGAL::Parallel_tag>(points, colours));
-	if (delX.dimension() < 1 || delX.size() < PARALLEL_SIMPLEX_THRESHOLD) {
-		fill_delaunay_cech_serial<Precision>(points, delX);
-		return delX;
+	validate_cech_inputs(filt, points);
+	for (const Index v: std::views::iota(Index{0}, filt.num_vertices())) {
+		filt.value_at(0, v) = 0.0;
+	}
+	if (filt.dimension() < 1 || filt.size() < PARALLEL_SIMPLEX_THRESHOLD) {
+		fill_delaunay_cech_serial<Precision>(points, filt);
+		return;
 	}
 
-	const auto  ambient_dim   = static_cast<Index>(points.rows());
-	const Index solve_max_dim = min(delX.dimension(), ambient_dim);
+	const Index solve_max_dim = std::cmp_less(points.rows(), filt.dimension())
+	                                ? static_cast<Index>(points.rows())
+	                                : filt.dimension();
 
 	task_arena arena(
 		constraints{
@@ -1247,7 +1306,7 @@ auto delaunay_cech_parallel(
 		arena.execute([&] -> void {
 			task_group tg;
 			for (Index p = solve_max_dim; p > 1; --p) {
-				const Index num_simplices = delX.size_in_dimension(p);
+				const Index num_simplices = filt.size_in_dimension(p);
 				tg.run([&, p, num_simplices] -> void {
 					parallel_for(
 						blocked_range<Index>(0, num_simplices, 500),
@@ -1255,17 +1314,17 @@ auto delaunay_cech_parallel(
 							auto&&        to_double = thread_local_to_double.local();
 							vector<Index> verts(static_cast<size_t>(p) + 1);
 							for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
-								delX.vertex_idxs_into(p, simplex_id, verts);
+								filt.vertex_idxs_into(p, simplex_id, verts);
 								auto&& [centre, sqRadius, success] =
 									miniball<SolutionPrecision::EXACT>(points_exact(all, verts));
 								assert(success && "Miniball failed.");
-								delX.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
+								filt.value_at(p, simplex_id) = sqrt(to_double(sqRadius));
 							}
 						}
 					);
 				});
 			}
-			const Index num_edges = delX.size_in_dimension(1);
+			const Index num_edges = filt.size_in_dimension(1);
 			tg.run([&, num_edges] -> void {
 				parallel_for(
 					blocked_range<Index>(0, num_edges, 2000),
@@ -1273,8 +1332,8 @@ auto delaunay_cech_parallel(
 						auto&&          to_double = thread_local_to_double.local();
 						array<Index, 2> verts{};
 						for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
-							delX.vertex_idxs_into(1, edge_id, verts);
-							delX.value_at(1, edge_id) = sqrt(to_double(
+							filt.vertex_idxs_into(1, edge_id, verts);
+							filt.value_at(1, edge_id) = sqrt(to_double(
 								(points_exact_q.col(static_cast<Eigen::Index>(verts[0])) -
 								 points_exact_q.col(static_cast<Eigen::Index>(verts[1])))
 									.squaredNorm() *
@@ -1286,15 +1345,15 @@ auto delaunay_cech_parallel(
 			});
 			tg.wait();
 		});
-		if (delX.dimension() > ambient_dim) {
-			delX.propagate_filt_values(ambient_dim, true);
+		if (filt.dimension() > solve_max_dim) {
+			filt.propagate_filt_values(solve_max_dim, true);
 		}
 	} else {
 		enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
 		arena.execute([&] -> void {
 			task_group tg;
 			for (Index p = solve_max_dim; p > 1; --p) {
-				const Index num_simplices = delX.size_in_dimension(p);
+				const Index num_simplices = filt.size_in_dimension(p);
 				tg.run([&, p, num_simplices] -> void {
 					parallel_for(
 						blocked_range<Index>(0, num_simplices, 500),
@@ -1302,7 +1361,7 @@ auto delaunay_cech_parallel(
 							auto&         lazy_to_double = thread_local_to_double.local();
 							vector<Index> verts(static_cast<size_t>(p) + 1);
 							for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
-								delX.vertex_idxs_into(p, simplex_id, verts);
+								filt.vertex_idxs_into(p, simplex_id, verts);
 								auto&& [centre, sq_radius, success] = miniball<
 									SolutionPrecision::DOUBLE,
 									ComputationPrecision::DOUBLE_WITH_FALLBACK>(
@@ -1311,13 +1370,13 @@ auto delaunay_cech_parallel(
 									lazy_to_double.ptr_if_ready()
 								);
 								assert(success && "Miniball with exact fallback failed.");
-								delX.value_at(p, simplex_id) = std::sqrt(max(0.0, sq_radius));
+								filt.value_at(p, simplex_id) = std::sqrt(max(0.0, sq_radius));
 							}
 						}
 					);
 				});
 			}
-			const Index num_edges = delX.size_in_dimension(1);
+			const Index num_edges = filt.size_in_dimension(1);
 			tg.run([&, num_edges] -> void {
 				parallel_for(
 					blocked_range<Index>(0, num_edges, 2000),
@@ -1325,8 +1384,8 @@ auto delaunay_cech_parallel(
 						auto&           lazy_to_double = thread_local_to_double.local();
 						array<Index, 2> verts{};
 						for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
-							delX.vertex_idxs_into(1, edge_id, verts);
-							delX.value_at(1, edge_id) =
+							filt.vertex_idxs_into(1, edge_id, verts);
+							filt.value_at(1, edge_id) =
 								edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
 						}
 					}
@@ -1337,16 +1396,37 @@ auto delaunay_cech_parallel(
 
 		enforce_cech_monotonicity_parallel(
 			points,
-			delX,
+			filt,
 			solve_max_dim,
 			arena,
 			thread_local_to_double
 		);
-		if (delX.dimension() > ambient_dim) {
-			delX.propagate_filt_values(ambient_dim, true);
+		if (filt.dimension() > solve_max_dim) {
+			filt.propagate_filt_values(solve_max_dim, true);
 		}
 	}
+}
 
+// Create the chromatic Delaunay--Čech filtration (single-threaded).
+template <ArithmeticPrecision Precision>
+auto delaunay_cech(const MatrixXd& points, const span<const Colour> colours) -> Filtration {
+	Filtration delX(delaunay(points, colours));
+	intersect_with_cech<Precision>(delX, points);
+	return delX;
+}
+
+// Create the chromatic Delaunay--Čech filtration with parallelisation.
+template <ArithmeticPrecision Precision>
+auto delaunay_cech_parallel(
+	const MatrixXd&          points,
+	const span<const Colour> colours,
+	const std::optional<int> max_num_threads
+) -> Filtration {
+	if (max_num_threads.has_value() && *max_num_threads <= 0) {
+		throw domain_error("max_num_threads must be positive.");
+	}
+	Filtration delX(delaunay<CGAL::Parallel_tag>(points, colours));
+	intersect_with_cech_parallel<Precision>(delX, points, max_num_threads);
 	return delX;
 }
 
@@ -1381,6 +1461,19 @@ template auto alpha_parallel<ArithmeticPrecision::DOUBLE>(
 	span<const Colour>,
 	const std::optional<int>
 ) -> Filtration;
+
+template void intersect_with_cech<ArithmeticPrecision::EXACT>(Filtration&, const MatrixXd&);
+template void intersect_with_cech<ArithmeticPrecision::DOUBLE>(Filtration&, const MatrixXd&);
+template void intersect_with_cech_parallel<ArithmeticPrecision::EXACT>(
+	Filtration&,
+	const MatrixXd&,
+	const std::optional<int>
+);
+template void intersect_with_cech_parallel<ArithmeticPrecision::DOUBLE>(
+	Filtration&,
+	const MatrixXd&,
+	const std::optional<int>
+);
 
 template auto delaunay_cech<ArithmeticPrecision::EXACT>(const MatrixXd&, span<const Colour>)
 	-> Filtration;
