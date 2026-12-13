@@ -213,10 +213,10 @@ def test_3d_specializations_match_slsqp() -> None:
 
 	for verts in alpha_mp.simplices_by_dim[2]:
 		if len({colours[v] for v in verts}) == 2:
-			assert alpha_mp._get_poly(verts).aff_dim == 2  # noqa: SLF001
+			assert alpha_mp._poly_aff_dim(verts) == 2  # noqa: SLF001
 	for verts in alpha_mp.simplices_by_dim[3]:
 		if len({colours[v] for v in verts}) == 2:
-			assert alpha_mp._get_poly(verts).aff_dim == 1  # noqa: SLF001
+			assert alpha_mp._poly_aff_dim(verts) == 1  # noqa: SLF001
 
 	for radii in ([0.5, 0.8], [0.8, 0.5], [0.7, 0.7]):
 		r_vec = np.asarray(radii, dtype=np.float64)
@@ -537,43 +537,6 @@ def test_overdetermined_affine_subspace_consistency() -> None:
 	np.testing.assert_allclose(y0, np.array([1.0, 1.0]), atol=1e-12)
 
 
-def test_not_implemented_base_hooks_fallback() -> None:
-	"""Minimal ChromaticMultifiltration subclass works via NotImplementedError hook fallbacks."""
-
-	class _MinimalDelRips(ChromaticMultifiltration):
-		def _is_born_interior(self, verts: tuple[int, ...], radii: np.ndarray) -> bool:
-			for i in range(len(verts)):
-				vi = verts[i]
-				ri = float(radii[self._colours[vi]])
-				for j in range(i + 1, len(verts)):
-					vj = verts[j]
-					rj = float(radii[self._colours[vj]])
-					if (
-						float(np.linalg.norm(self._points[:, vi] - self._points[:, vj]))
-						> ri + rj + 1e-11
-					):
-						return False
-			return True
-
-	pts, cols = _sample_2d(seed=7, n=10)
-	minimal = _MinimalDelRips(pts, cols)
-	ref = ChromaticDelRipsMultifiltration(pts, cols)
-
-	g = [np.linspace(0.0, 1.0, 8), np.linspace(0.0, 1.0, 7)]
-	assert minimal.to_multicritical_grid(g, as_indices=True) == ref.to_multicritical_grid(
-		g, as_indices=True
-	)
-	sliced = minimal.slice_along_ray([1.0, 1.5], tol=1e-9)
-	sliced_ref = ref.slice_along_ray([1.0, 1.5], tol=1e-9)
-	assert len(sliced) == len(sliced_ref)
-	for simplex in sliced_ref:
-		if simplex.dimension == 0:
-			continue
-		assert sliced.get_simplex(simplex.vertices).filtration_value == pytest.approx(
-			simplex.filtration_value, abs=1e-7
-		)
-
-
 def test_closed_form_ray_births_non_diagonal() -> None:
 	"""Closed-form ray births (mono, DelCech bichromatic edges, Alpha aff_dim=0) match is_born."""
 	pts, cols = _sample_2d(seed=42, n=16)
@@ -727,14 +690,18 @@ def test_cpp_solver_feasibility_projection_and_thread_safety() -> None:
 		_core.solve_ball_feasibility_nd(centers, np.array([1.0], dtype=np.float64))
 
 
-def test_cpp_delrips_and_delcech_engines_validation_and_thread_safety() -> None:
-	"""Verify C++ DelRips/DelCech engines handle non-canonical colours, errors, and threads."""
+def test_cpp_all_engines_validation_and_thread_safety() -> None:
+	"""Verify all three C++ engines handle non-canonical colours, errors, and concurrency."""
 	rng = np.random.default_rng(13)
 	pts = rng.uniform(-1.0, 1.0, size=(3, 10))
 	raw_cols = [10, 25, 10, 25, 10, 25, 10, 25, 10, 25]
 	grid = [np.linspace(0.0, 1.2, 8), np.linspace(0.0, 1.2, 7)]
 
-	for cls in (ChromaticDelRipsMultifiltration, ChromaticDelCechMultifiltration):
+	for cls in (
+		ChromaticAlphaMultifiltration,
+		ChromaticDelRipsMultifiltration,
+		ChromaticDelCechMultifiltration,
+	):
 		mf = cls(pts, raw_cols)
 		assert mf.colour_values == (10, 25)
 		assert mf.num_parameters == 2
@@ -758,7 +725,7 @@ def test_cpp_delrips_and_delcech_engines_validation_and_thread_safety() -> None:
 			]
 			assert ref_val[verts] == expected_vals
 
-		# Concurrent queries on a shared C++ engine (exercises std::call_once boundary cache).
+		# Concurrent queries on a shared C++ engine (exercises lazy polyhedron & boundary caches).
 		def _worker(
 			task_id: int,
 			engine_mf: ChromaticMultifiltration = mf,

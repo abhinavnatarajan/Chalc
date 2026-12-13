@@ -117,6 +117,7 @@ add_library(
     src/chalc/multifiltration/base.cxx
     src/chalc/multifiltration/delaunay_rips.cxx
     src/chalc/multifiltration/delaunay_cech.cxx
+    src/chalc/multifiltration/alpha.cxx
 )
 target_include_directories(_multifiltration PUBLIC src)
 target_link_libraries(

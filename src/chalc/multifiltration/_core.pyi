@@ -104,6 +104,16 @@ def delcech_three_equal_ball_dist_nd(
 	radii_arr: np.ndarray,
 	target: np.ndarray,
 ) -> np.ndarray: ...
+def solve_affine_subspace(
+	eq_a: np.ndarray,
+	eq_b: np.ndarray,
+	ambient_dim: int,
+	local_scale: float,
+) -> tuple[int, np.ndarray, np.ndarray | None] | None: ...
+def intersect_halfplanes_2d(
+	normals: np.ndarray,
+	rhs: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None: ...
 
 class ChromaticMultifiltrationBase:
 	@property
@@ -144,9 +154,29 @@ class ChromaticMultifiltrationBase:
 		simplex: Sequence[int],
 		axes: Sequence[np.ndarray],
 	) -> list[tuple[int, ...]]: ...
+	def grid_corners_pair(
+		self,
+		simplex: Sequence[int],
+		col_0: int,
+		col_1: int,
+		axis_0: np.ndarray,
+		axis_1: np.ndarray,
+	) -> list[tuple[int, ...]]: ...
+	def grid_corners_pair_generic(
+		self,
+		simplex: Sequence[int],
+		col_0: int,
+		col_1: int,
+		axis_0: np.ndarray,
+		axis_1: np.ndarray,
+	) -> list[tuple[int, ...]]: ...
 
 class DelRipsEngine(ChromaticMultifiltrationBase):
 	def __init__(self, points: np.ndarray, colours: np.ndarray) -> None: ...
 
 class DelCechEngine(ChromaticMultifiltrationBase):
 	def __init__(self, points: np.ndarray, colours: np.ndarray) -> None: ...
+
+class AlphaEngine(ChromaticMultifiltrationBase):
+	def __init__(self, points: np.ndarray, colours: np.ndarray) -> None: ...
+	def poly_aff_dim(self, simplex: Sequence[int]) -> int: ...

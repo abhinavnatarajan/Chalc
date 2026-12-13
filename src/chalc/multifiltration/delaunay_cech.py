@@ -19,13 +19,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from chalc.multifiltration import (
-	ChromaticMultifiltration,
-	SimplexTuple,
-	Vector,
-	_core,
-	_validate_points_and_colours,
-)
+from chalc.multifiltration import ChromaticMultifiltration, _core, _validate_points_and_colours
 
 if TYPE_CHECKING:
 	from collections.abc import Sequence
@@ -79,39 +73,8 @@ class ChromaticDelCechMultifiltration(ChromaticMultifiltration):
 			ValueError: If ``points`` or ``colours`` fails validation (see
 				:class:`ChromaticMultifiltration`).
 		"""
-		validated = _validate_points_and_colours(points, colours)
-		points_f64, _unique_colours, canonical_colours = validated
-		self._cpp_engine = _core.DelCechEngine(points_f64, canonical_colours)
-		super().__init__(points, colours, _engine=self._cpp_engine, _validated=validated)
-
-	def _is_born_interior(self, verts: SimplexTuple, radii: Vector) -> bool:
-		"""Delegate interior membership to the C++ ``DelCechEngine``."""
-		return self._cpp_engine.is_born(verts, radii)
-
-	def _pick_drop_colour(
-		self,
-		verts: SimplexTuple,
-		present: list[int],  # noqa: ARG002
-		axes: list[Vector],
-	) -> int | None:
-		"""Delegate drop-axis selection to the C++ ``DelCechEngine``."""
-		return self._cpp_engine.pick_drop_colour(verts, axes)
-
-	def _grid_corners_drop_axis(
-		self,
-		verts: SimplexTuple,
-		present: list[int],  # noqa: ARG002
-		drop_col: int,
-		axes: list[Vector],
-	) -> list[tuple[int, ...]]:
-		"""Delegate axis-elimination discretization to the C++ ``DelCechEngine``."""
-		return self._cpp_engine.grid_corners_drop_axis(verts, drop_col, axes)
-
-	def _minimal_grid_indices_nd(
-		self,
-		verts: SimplexTuple,
-		present: list[int],  # noqa: ARG002
-		axes: list[Vector],
-	) -> list[tuple[int, ...]]:
-		"""Delegate brute-force grid discretization to the C++ ``DelCechEngine``."""
-		return self._cpp_engine.minimal_grid_indices_nd(verts, axes)
+		points_f64, unique_colours, canonical_colours = _validate_points_and_colours(
+			points, colours
+		)
+		engine = _core.DelCechEngine(points_f64, canonical_colours)
+		super().__init__(points_f64, unique_colours, canonical_colours, engine)

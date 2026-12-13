@@ -1091,4 +1091,34 @@ auto ChromaticMultifiltrationBase::minimal_grid_indices_nd_for_verts(
 	return minimal_grid_indices_nd(dim, id, verts_of(dim, id), present, axes);
 }
 
+auto ChromaticMultifiltrationBase::grid_corners_pair_for_verts(
+	const std::span<const int64_t>           simplex,
+	const Colour                             col_0,
+	const Colour                             col_1,
+	const Eigen::Ref<const Eigen::VectorXd>& axis_0,
+	const Eigen::Ref<const Eigen::VectorXd>& axis_1
+) const -> std::vector<GridTuple> {
+	const auto resolved = resolve_simplex(simplex);
+	if (!resolved.has_value()) {
+		return {};
+	}
+	const auto [dim, id] = *resolved;
+	return grid_corners_pair(dim, id, verts_of(dim, id), col_0, col_1, axis_0, axis_1);
+}
+
+auto ChromaticMultifiltrationBase::grid_corners_pair_generic_for_verts(
+	const std::span<const int64_t>           simplex,
+	const Colour                             col_0,
+	const Colour                             col_1,
+	const Eigen::Ref<const Eigen::VectorXd>& axis_0,
+	const Eigen::Ref<const Eigen::VectorXd>& axis_1
+) const -> std::vector<GridTuple> {
+	const auto resolved = resolve_simplex(simplex);
+	if (!resolved.has_value()) {
+		return {};
+	}
+	const auto [dim, id] = *resolved;
+	return grid_corners_pair_generic(dim, id, verts_of(dim, id), col_0, col_1, axis_0, axis_1);
+}
+
 }  // namespace chalc::multifiltration

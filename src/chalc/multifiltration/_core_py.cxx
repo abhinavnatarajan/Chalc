@@ -1,4 +1,5 @@
 #include <chalc/multifiltration/_solver.h>
+#include <chalc/multifiltration/alpha.h>
 #include <chalc/multifiltration/base.h>
 #include <chalc/multifiltration/delaunay_cech.h>
 #include <chalc/multifiltration/delaunay_rips.h>
@@ -144,6 +145,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	// Ensure chalc::Filtration is registered in pybind11's global type map.
 	py::module_::import("chalc.filtration");
 
+	using chalc::multifiltration::AlphaEngine;
 	using chalc::multifiltration::corners_from_curve_2d;
 	using chalc::multifiltration::delcech_three_ball_dist_nd;
 	using chalc::multifiltration::delcech_three_equal_ball_dist_nd;
@@ -152,6 +154,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::multifiltration::DelRipsEngine;
 	using chalc::multifiltration::disks_intersect_2d;
 	using chalc::multifiltration::find_feasible_point_nd;
+	using chalc::multifiltration::intersect_halfplanes_2d;
 	using chalc::multifiltration::intersect_staircases_2d;
 	using chalc::multifiltration::intersect_upper_sets_nd;
 	using chalc::multifiltration::is_feasible_point;
@@ -161,6 +164,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::multifiltration::problem_scale;
 	using chalc::multifiltration::project_onto_ball_poly_nd;
 	using chalc::multifiltration::project_onto_ball_poly_nd_with_point;
+	using chalc::multifiltration::solve_affine_subspace;
 	using chalc::multifiltration::solve_ball_feasibility_nd;
 
 	m.doc() = "C++ core kernels and engines for chalc.multifiltration.";
@@ -479,6 +483,44 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			py::arg("radii_arr"),
 			py::arg("target"),
 			py::call_guard<py::gil_scoped_release>()
+		)
+		// --- Stage 3: Alpha geometry helpers ---
+		.def(
+			"solve_affine_subspace",
+			[](const Eigen::MatrixXd& eq_a,
+			   const Eigen::VectorXd& eq_b,
+			   const int              ambient_dim,
+			   const double           local_scale)
+				-> std::optional<std::tuple<int, Eigen::VectorXd, std::optional<Eigen::MatrixXd>>> {
+				auto sol = solve_affine_subspace(eq_a, eq_b, ambient_dim, local_scale);
+				if (!sol.has_value()) {
+					return std::nullopt;
+				}
+				return std::make_tuple(sol->rank, std::move(sol->y0), std::move(sol->q_basis));
+			},
+			py::arg("eq_a"),
+			py::arg("eq_b"),
+			py::arg("ambient_dim"),
+			py::arg("local_scale"),
+			py::call_guard<py::gil_scoped_release>()
+		)
+		.def(
+			"intersect_halfplanes_2d",
+			[](const Eigen::MatrixXd& normals, const Eigen::VectorXd& rhs)
+				-> std::optional<std::tuple<Eigen::MatrixXd, Eigen::VectorXd, Eigen::MatrixXd>> {
+				auto res = intersect_halfplanes_2d(normals, rhs);
+				if (!res.has_value()) {
+					return std::nullopt;
+				}
+				return std::make_tuple(
+					std::move(res->normals),
+					std::move(res->rhs),
+					std::move(res->vertices)
+				);
+			},
+			py::arg("normals"),
+			py::arg("rhs"),
+			py::call_guard<py::gil_scoped_release>()
 		);
 
 	// --- Stage 2: C++ Multifiltration Engines ---
@@ -594,6 +636,70 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			},
 			py::arg("simplex"),
 			py::arg("axes")
+		)
+		.def(
+			"grid_corners_pair",
+			[](const ChromaticMultifiltrationBase& self,
+			   const py::sequence&                 simplex,
+			   const int                           col_0,
+			   const int                           col_1,
+			   const Eigen::VectorXd&              axis_0,
+			   const Eigen::VectorXd&              axis_1) -> py::list {
+				if (col_0 < 0 || col_0 >= chalc::MAX_NUM_COLOURS || col_1 < 0 ||
+				    col_1 >= chalc::MAX_NUM_COLOURS) {
+					throw std::invalid_argument("Invalid colour index.");
+				}
+				const auto             verts = sequence_to_int64(simplex);
+				std::vector<GridTuple> res;
+				{
+					py::gil_scoped_release release;
+					res = self.grid_corners_pair_for_verts(
+						verts,
+						static_cast<Colour>(col_0),
+						static_cast<Colour>(col_1),
+						axis_0,
+						axis_1
+					);
+				}
+				return grid_tuples_to_py_list(res);
+			},
+			py::arg("simplex"),
+			py::arg("col_0"),
+			py::arg("col_1"),
+			py::arg("axis_0"),
+			py::arg("axis_1")
+		)
+		.def(
+			"grid_corners_pair_generic",
+			[](const ChromaticMultifiltrationBase& self,
+			   const py::sequence&                 simplex,
+			   const int                           col_0,
+			   const int                           col_1,
+			   const Eigen::VectorXd&              axis_0,
+			   const Eigen::VectorXd&              axis_1) -> py::list {
+				if (col_0 < 0 || col_0 >= chalc::MAX_NUM_COLOURS || col_1 < 0 ||
+				    col_1 >= chalc::MAX_NUM_COLOURS) {
+					throw std::invalid_argument("Invalid colour index.");
+				}
+				const auto             verts = sequence_to_int64(simplex);
+				std::vector<GridTuple> res;
+				{
+					py::gil_scoped_release release;
+					res = self.grid_corners_pair_generic_for_verts(
+						verts,
+						static_cast<Colour>(col_0),
+						static_cast<Colour>(col_1),
+						axis_0,
+						axis_1
+					);
+				}
+				return grid_tuples_to_py_list(res);
+			},
+			py::arg("simplex"),
+			py::arg("col_0"),
+			py::arg("col_1"),
+			py::arg("axis_0"),
+			py::arg("axis_1")
 		);
 
 	py::class_<DelRipsEngine, ChromaticMultifiltrationBase>(m, "DelRipsEngine")
@@ -624,5 +730,29 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			}),
 			py::arg("points"),
 			py::arg("colours")
+		);
+
+	py::class_<AlphaEngine, ChromaticMultifiltrationBase>(m, "AlphaEngine")
+		.def(
+			py::init([](const Eigen::MatrixXd&                          points,
+			            const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr) {
+				std::vector<Colour> colours(
+					colours_arr.data(),
+					colours_arr.data() + colours_arr.size()
+				);
+				py::gil_scoped_release release;
+				return std::make_unique<AlphaEngine>(points, std::move(colours));
+			}),
+			py::arg("points"),
+			py::arg("colours")
+		)
+		.def(
+			"poly_aff_dim",
+			[](const AlphaEngine& self, const py::sequence& simplex) -> int {
+				const auto             verts = sequence_to_int64(simplex);
+				py::gil_scoped_release release;
+				return self.poly_aff_dim_for_verts(verts);
+			},
+			py::arg("simplex")
 		);
 }

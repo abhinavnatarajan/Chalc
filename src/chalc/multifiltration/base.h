@@ -140,6 +140,24 @@ class ChromaticMultifiltrationBase {
 		const std::vector<Eigen::VectorXd>& axes
 	) const -> std::vector<GridTuple>;
 
+	[[nodiscard]]
+	auto grid_corners_pair_for_verts(
+		std::span<const int64_t>                 simplex,
+		Colour                                   col_0,
+		Colour                                   col_1,
+		const Eigen::Ref<const Eigen::VectorXd>& axis_0,
+		const Eigen::Ref<const Eigen::VectorXd>& axis_1
+	) const -> std::vector<GridTuple>;
+
+	[[nodiscard]]
+	auto grid_corners_pair_generic_for_verts(
+		std::span<const int64_t>                 simplex,
+		Colour                                   col_0,
+		Colour                                   col_1,
+		const Eigen::Ref<const Eigen::VectorXd>& axis_0,
+		const Eigen::Ref<const Eigen::VectorXd>& axis_1
+	) const -> std::vector<GridTuple>;
+
   protected:
 	// Dimension above which membership is determined purely by codimension-1 facets.
 	// Defaults to ambient dimension (Helly's theorem); DelRips overrides to 1.
@@ -241,6 +259,10 @@ class ChromaticMultifiltrationBase {
 
 	// Shared geometric/grid helpers usable by subclasses.
 	[[nodiscard]]
+	auto resolve_simplex(std::span<const int64_t> simplex) const
+		-> std::optional<std::pair<Index, Index>>;
+
+	[[nodiscard]]
 	auto min_dist_sq_to_colour() const -> const Eigen::MatrixXd&;
 
 	[[nodiscard]]
@@ -275,11 +297,6 @@ class ChromaticMultifiltrationBase {
   private:
 	void validate_radii(const Eigen::Ref<const Eigen::VectorXd>& radii) const;
 	void validate_grid(const std::vector<Eigen::VectorXd>& axes) const;
-
-	// Resolve a user-supplied simplex vertex list to (dim, id), or nullopt if absent.
-	[[nodiscard]]
-	auto resolve_simplex(std::span<const int64_t> simplex) const
-		-> std::optional<std::pair<Index, Index>>;
 
 	// Extract sorted present colour indices from base_complex_.colours_at(dim, id).
 	[[nodiscard]]

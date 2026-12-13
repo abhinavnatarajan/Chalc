@@ -12,13 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from chalc.multifiltration import (
-	ChromaticMultifiltration,
-	SimplexTuple,
-	Vector,
-	_core,
-	_validate_points_and_colours,
-)
+from chalc.multifiltration import ChromaticMultifiltration, _core, _validate_points_and_colours
 
 if TYPE_CHECKING:
 	from collections.abc import Sequence
@@ -63,11 +57,8 @@ class ChromaticDelRipsMultifiltration(ChromaticMultifiltration):
 			ValueError: If ``points`` or ``colours`` fails validation (see
 				:class:`ChromaticMultifiltration`).
 		"""
-		validated = _validate_points_and_colours(points, colours)
-		points_f64, _unique_colours, canonical_colours = validated
-		self._cpp_engine = _core.DelRipsEngine(points_f64, canonical_colours)
-		super().__init__(points, colours, _engine=self._cpp_engine, _validated=validated)
-
-	def _is_born_interior(self, verts: SimplexTuple, radii: Vector) -> bool:
-		"""Delegate interior membership to the C++ ``DelRipsEngine``."""
-		return self._cpp_engine.is_born(verts, radii)
+		points_f64, unique_colours, canonical_colours = _validate_points_and_colours(
+			points, colours
+		)
+		engine = _core.DelRipsEngine(points_f64, canonical_colours)
+		super().__init__(points_f64, unique_colours, canonical_colours, engine)

@@ -36,25 +36,25 @@ Because polychromatic simplices have continuously multi-critical birth regions i
    :meth:`ChromaticMultifiltration.to_multipers` /
    :meth:`ChromaticMultifiltration.to_rivet_bifiltration` export directly to
    ``multipers`` (``kcritical=True`` ``SimplexTreeMulti``) or RIVET.
+
+All geometric predicates, ray slicing, and grid discretization run in C++ via
+:mod:`chalc.multifiltration._core`.
 """
 
 from __future__ import annotations
 
-import math
-from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from chalc import chromatic
-from chalc.filtration import Filtration
-
 from . import _core
 
 if TYPE_CHECKING:
-	from collections.abc import Callable, Iterator, Sequence
+	from collections.abc import Sequence
 
 	from numpy.typing import ArrayLike
+
+	from chalc.filtration import Filtration
 
 __all__ = [
 	"ChromaticAlphaMultifiltration",
@@ -63,26 +63,8 @@ __all__ = [
 	"ChromaticMultifiltration",
 ]
 
-# Relative geometric tolerance for closed-form distance and discriminant comparisons.
-_TOL = 1e-11
-# Relative determinant and Gram-matrix conditioning threshold for detecting near-degeneracy.
-_DET_TOL = 1e-12
-# Relative tolerance for 2D halfplane feasibility, tightness, and vertex deduplication.
-_HP_TOL = 1e-9
-# Relative singular-value cutoff used to determine numerical rank in SVD solves.
-_RANK_TOL = 1e-10
-# Positive floor used when computing characteristic local length scales to prevent division by zero.
-_MIN_SCALE = 1e-30
-# Safety cap when geometrically doubling the upper bracket for unbounded ray bisection.
-_MAX_RAY_BOUND = 1e12
-
-# Small integer dimension and cardinality constants used for fast-path dispatch.
 _DIM_2D = 2
-_DIM_3D = 3
 _BIPARAM = 2
-_EDGE_VERTS = 2
-_TRI_VERTS = 3
-_TET_VERTS = 4
 
 # A (d, n) float64 array whose columns are n points in R^d.
 type PointArray = np.ndarray[tuple[int, int], np.dtype[np.float64]]
@@ -90,6 +72,8 @@ type PointArray = np.ndarray[tuple[int, int], np.dtype[np.float64]]
 type Vector = np.ndarray[tuple[int], np.dtype[np.float64]]
 # Sorted tuple of integer vertex indices uniquely identifying a simplex in Del(X, mu).
 type SimplexTuple = tuple[int, ...]
+
+_solve_ball_feasibility_nd = _core.solve_ball_feasibility_nd
 
 
 def _validate_points_and_colours(
@@ -144,374 +128,34 @@ def _validate_points_and_colours(
 	return points_f64, unique_colours, canonical_colours
 
 
-def _axis_has_zero(axis: Vector) -> bool:
-	"""Test whether the coordinate ``0.0`` appears in a strictly increasing grid axis.
-
-	Boundary rules for zero-radius parameters (:math:`r_c = 0`) only need to be
-	evaluated on a grid discretization when ``0.0`` is an actual grid sample.
-
-	Args:
-		axis: Strictly increasing 1D ``float64`` array of grid coordinates.
-
-	Returns:
-		``True`` if ``0.0`` is an element of ``axis``, ``False`` otherwise.
-	"""
-	zero_idx = int(np.searchsorted(axis, 0.0, side="left"))
-	return zero_idx < axis.shape[0] and float(axis[zero_idx]) == 0.0
-
-
-def _circle_intersections_2d(
-	center_0: Vector,
-	radius_0: float,
-	center_1: Vector,
-	radius_1: float,
-) -> list[Vector]:
-	r"""Compute all intersection points of two circles in the Euclidean plane.
-
-	Given circles :math:`S_0 = \partial D(c_0, r_0)` and
-	:math:`S_1 = \partial D(c_1, r_1)` in :math:`\mathbb{R}^2`, computes the radical
-	axis foot ``mid = c_0 + (a / d) * (c_1 - c_0)`` where
-	``a = (r_0^2 - r_1^2 + d^2) / (2 d)`` and ``d = ||c_1 - c_0||_2``, and offsets
-	perpendicularly by ``h = sqrt(r_0^2 - a^2)``.
-
-	Args:
-		center_0: Length-2 ``float64`` center of the first circle.
-		radius_0: Non-negative radius of the first circle.
-		center_1: Length-2 ``float64`` center of the second circle.
-		radius_1: Non-negative radius of the second circle.
-
-	Returns:
-		A list of 0, 1 (tangent circles), or 2 (transversely intersecting circles)
-		length-2 ``float64`` intersection points. Returns an empty list for concentric
-		or disjoint circles, or when one circle lies strictly inside the other.
-	"""
-	center_diff = center_1 - center_0
-	center_dist = float(np.hypot(center_diff[0], center_diff[1]))
-	radius_sum = radius_0 + radius_1
-	radius_diff = abs(radius_0 - radius_1)
-	if center_dist <= _TOL * max(radius_sum, _MIN_SCALE):
-		return []
-	if center_dist > radius_sum * (1.0 + _TOL) or center_dist < radius_diff * (1.0 - _TOL):
-		return []
-
-	# Signed distance from center_0 along (center_1 - center_0) to the radical chord.
-	chord_offset = (radius_0 * radius_0 - radius_1 * radius_1 + center_dist * center_dist) / (
-		2.0 * center_dist
-	)
-	r0_sq = radius_0 * radius_0
-	offset_sq = chord_offset * chord_offset
-	half_chord_sq = r0_sq - offset_sq
-	chord_mid = center_0 + (chord_offset / center_dist) * center_diff
-	if half_chord_sq <= _TOL * max(r0_sq, offset_sq):
-		return [chord_mid]
-
-	half_chord = math.sqrt(half_chord_sq)
-	perp_offset = np.array([-center_diff[1], center_diff[0]], dtype=np.float64) * (
-		half_chord / center_dist
-	)
-	return [chord_mid + perp_offset, chord_mid - perp_offset]
-
-
-_pairwise_disks_compatible = _core.pairwise_disks_compatible
-_problem_scale = _core.problem_scale
-_find_feasible_point_nd = _core.find_feasible_point_nd
-_solve_ball_feasibility_nd = _core.solve_ball_feasibility_nd
-_project_onto_ball_poly_nd_with_point = _core.project_onto_ball_poly_nd_with_point
-_project_onto_ball_poly_nd = _core.project_onto_ball_poly_nd
-
-
-def _disk_candidates_2d(centers: PointArray, radii: Vector) -> Iterator[Vector]:
-	r"""Yield all disk centers and pairwise circle-circle intersections in the plane.
-
-	If a finite family of closed disks in :math:`\mathbb{R}^2` has non-empty
-	intersection :math:`U`, then :math:`U` must contain either one of the disk centers
-	(when the disk boundary is inactive because a disk is contained in all others) or a
-	boundary intersection point of two circles (a corner of the circular-arc lens
-	:math:`U`). Yielding all such points provides a finite exact witness set for 2D disk
-	intersection tests.
-
-	Args:
-		centers: Array of shape ``(2, m)`` whose columns are the ``m`` disk centers.
-		radii: Length-``m`` array of non-negative disk radii.
-
-	Yields:
-		Length-2 ``float64`` candidate witness points in :math:`\mathbb{R}^2`.
-	"""
-	num_disks = centers.shape[1]
-	for idx_i in range(num_disks):
-		yield centers[:, idx_i]
-	for idx_i in range(num_disks):
-		for idx_j in range(idx_i + 1, num_disks):
-			yield from _circle_intersections_2d(
-				centers[:, idx_i],
-				float(radii[idx_i]),
-				centers[:, idx_j],
-				float(radii[idx_j]),
-			)
-
-
-def _first_true_left(
-	predicate: Callable[[int], bool],
-	lo_start: int,
-	hi_max: int,
-	*,
-	hi_known_true: bool = False,
-) -> int | None:
-	r"""Find the smallest index where a monotone predicate becomes ``True``, scanning left-to-right.
-
-	Assumes ``predicate(k)`` is monotone non-decreasing on the integer range
-	``[lo_start, hi_max]`` (once ``True``, it remains ``True`` for all larger indices).
-	Uses exponential (galloping) search starting from ``lo_start`` followed by binary
-	search, requiring only :math:`O(\log(k^* - \text{lo\_start} + 1))` evaluations
-	when the transition index :math:`k^*` lies close to ``lo_start``.
-
-	Args:
-		predicate: Monotone non-decreasing Boolean function on integers.
-		lo_start: Inclusive lower end of the search interval.
-		hi_max: Inclusive upper end of the search interval.
-		hi_known_true: If ``True``, caller guarantees ``predicate(hi_max)`` is already
-			known to hold, saving one evaluation at ``hi_max``.
-
-	Returns:
-		The smallest integer ``k`` in ``[lo_start, hi_max]`` satisfying ``predicate(k)``,
-		or ``None`` if ``predicate`` is ``False`` on the entire interval.
-	"""
-	if lo_start > hi_max:
-		return None
-	if lo_start == hi_max:
-		return lo_start if (hi_known_true or predicate(lo_start)) else None
-	if predicate(lo_start):
-		return lo_start
-
-	# Gallop right with doubling steps until predicate(lo_idx) is False and predicate(hi_idx) True.
-	lo_idx = lo_start
-	step = 1
-	while True:
-		cand_idx = lo_idx + step
-		if cand_idx >= hi_max:
-			if not hi_known_true and not predicate(hi_max):
-				return None
-			hi_idx = hi_max
-			break
-		if predicate(cand_idx):
-			hi_idx = cand_idx
-			break
-		lo_idx = cand_idx
-		step *= 2
-
-	while hi_idx - lo_idx > 1:
-		mid_idx = (lo_idx + hi_idx) // 2
-		if predicate(mid_idx):
-			hi_idx = mid_idx
-		else:
-			lo_idx = mid_idx
-	return hi_idx
-
-
-def _first_true_right(
-	predicate: Callable[[int], bool],
-	lo_min: int,
-	hi_known: int,
-) -> int:
-	r"""Find the smallest index where a monotone predicate is ``True``, scanning right-to-left.
-
-	Assumes ``predicate(k)`` is monotone non-decreasing on ``[lo_min, hi_known]`` and
-	that ``predicate(hi_known)`` is already known to be ``True``. Uses exponential
-	(galloping) search leftward from ``hi_known`` followed by binary search, requiring
-	only :math:`O(\log(\text{hi\_known} - k^* + 1))` evaluations when the transition
-	:math:`k^*` is close to ``hi_known`` (such as along a 2D staircase walk).
-
-	Args:
-		predicate: Monotone non-decreasing Boolean function on integers.
-		lo_min: Inclusive lower end of the search interval.
-		hi_known: Inclusive upper end where ``predicate(hi_known)`` is guaranteed ``True``.
-
-	Returns:
-		The smallest integer ``k`` in ``[lo_min, hi_known]`` satisfying ``predicate(k)``.
-	"""
-	if hi_known <= lo_min:
-		return lo_min
-
-	# Gallop left with doubling steps until predicate(lo_idx) is False and predicate(hi_idx) True.
-	hi_idx = hi_known
-	step = 1
-	while True:
-		cand_idx = hi_idx - step
-		if cand_idx <= lo_min:
-			if predicate(lo_min):
-				return lo_min
-			lo_idx = lo_min
-			break
-		if not predicate(cand_idx):
-			lo_idx = cand_idx
-			break
-		hi_idx = cand_idx
-		step *= 2
-
-	while hi_idx - lo_idx > 1:
-		mid_idx = (lo_idx + hi_idx) // 2
-		if predicate(mid_idx):
-			hi_idx = mid_idx
-		else:
-			lo_idx = mid_idx
-	return hi_idx
-
-
-_pareto_minimal = _core.pareto_minimal
-
-
-def _dominated_by_frontier(
-	query_idx: tuple[int, ...],
-	zero_frontier: list[tuple[int, ...]],
-) -> bool:
-	"""Check whether ``query_idx`` is coordinatewise dominated by any frontier tuple.
-
-	Used during axis-elimination grid discretization
-	(:meth:`ChromaticMultifiltration._grid_corners_drop_axis`):
-	if an earlier grid point ``z`` in ``zero_frontier`` already achieved index ``0`` on
-	the eliminated axis and ``z[k] <= query_idx[k]`` for every remaining axis ``k``,
-	then ``(z, 0)`` dominates ``(query_idx, j)`` for every non-negative index ``j``.
-
-	Args:
-		query_idx: Tuple of grid indices over the non-eliminated axes.
-		zero_frontier: List of previously discovered tuples that achieved index ``0`` on
-			the eliminated axis.
-
-	Returns:
-		``True`` if some tuple in ``zero_frontier`` is coordinatewise ``<= query_idx``,
-		``False`` otherwise.
-	"""
-	return any(
-		all(z_coord <= q_coord for z_coord, q_coord in zip(z_pt, query_idx, strict=True))
-		for z_pt in zero_frontier
-	)
-
-
-def _max_facet_birth(
-	verts: SimplexTuple,
-	prev_births: dict[SimplexTuple, float],
-) -> float | None:
-	"""Return the maximum birth time across all codimension-1 facets of a simplex.
-
-	Because every filtration subcomplex is downward closed, a simplex cannot enter before
-	all of its codimension-1 facets have entered. If any facet is absent from
-	``prev_births``, the simplex itself cannot enter within the current ray bound.
-
-	Args:
-		verts: Sorted vertex tuple of a simplex of dimension ``d >= 1``.
-		prev_births: Mapping from ``(d - 1)``-simplex vertex tuples to their finite birth
-			times along the current ray.
-
-	Returns:
-		The maximum birth time over all ``len(verts)`` codimension-1 facets, or ``None``
-		if at least one facet is absent from ``prev_births``.
-	"""
-	max_birth = 0.0
-	for omit_pos in range(len(verts)):
-		facet = verts[:omit_pos] + verts[omit_pos + 1 :]
-		facet_birth = prev_births.get(facet)
-		if facet_birth is None:
-			return None
-		max_birth = max(max_birth, facet_birth)
-	return max_birth
-
-
-_intersect_staircases_2d = _core.intersect_staircases_2d
-_intersect_upper_sets_nd = _core.intersect_upper_sets_nd
-_corners_from_curve_2d = _core.corners_from_curve_2d
-
-
-class ChromaticMultifiltration(ABC):
-	r"""Abstract base class for multiparameter chromatic filtrations on ``Del(X, mu)``.
+class ChromaticMultifiltration:
+	r"""Base class for multiparameter chromatic filtrations on ``Del(X, mu)``.
 
 	Given a finite coloured point cloud :math:`(X, \mu)` in :math:`\mathbb{R}^d` with
 	:math:`s` distinct colours, the underlying simplicial complex at infinite radii is
-	the chromatic Delaunay triangulation :math:`\mathrm{Del}(X, \mu)`. Subclasses
-	specialize the interior membership predicate (:meth:`_is_born_interior`) and optional
-	closed-form fast paths for monochromatic radii, ray births, and grid curves, while
-	inheriting boundary support (:math:`\mathcal{A}_{\infty \mathbf{q}}`), bottom-up
-	Helly/flag facet reduction, ray slicing, grid discretization, and ``multipers``/RIVET
-	export from this base class.
+	the chromatic Delaunay triangulation :math:`\mathrm{Del}(X, \mu)`. Concrete
+	subclasses (:class:`ChromaticAlphaMultifiltration`,
+	:class:`ChromaticDelCechMultifiltration`, and
+	:class:`ChromaticDelRipsMultifiltration`) wrap their corresponding C++ engines in
+	:mod:`chalc.multifiltration._core`, while sharing input validation, properties, and
+	``multipers`` / RIVET export from this base class.
 	"""
 
 	def __init__(
 		self,
-		points: ArrayLike,
-		colours: Sequence[int] | np.ndarray,
-		*,
-		_base_complex: Filtration | None = None,
-		_engine: _core.ChromaticMultifiltrationBase | None = None,
-		_validated: tuple[PointArray, tuple[int, ...], np.ndarray[tuple[int], np.dtype[np.uint8]]]
-		| None = None,
+		points_f64: PointArray,
+		unique_colours: tuple[int, ...],
+		canonical_colours: np.ndarray[tuple[int], np.dtype[np.uint8]],
+		engine: _core.ChromaticMultifiltrationBase,
 	) -> None:
-		r"""Construct the underlying chromatic Delaunay complex for ``(points, colours)``.
-
-		Input colour labels are canonicalised to contiguous parameter indices
-		``0, ..., num_parameters - 1`` ordered by ``sorted(set(colours))`` (preserved in
-		:attr:`colour_values`).
-
-		Args:
-			points: Array of shape ``(d, n)`` whose columns are ``n`` distinct finite
-				points in :math:`\mathbb{R}^d` with :math:`d \ge 1`.
-			colours: Sequence or 1D NumPy array of length ``n`` assigning an integer
-				colour label to each point.
-			_base_complex: Internal hook allowing subclasses (such as
-				:class:`ChromaticAlphaMultifiltration`) to supply a prebuilt chromatic
-				Delaunay filtration and avoid running CGAL Delaunay twice.
-			_engine: Internal C++ engine instance providing native implementations of
-				``is_born``, ``filtration_at``, ``slice_along_ray``, and
-				``to_multicritical_grid``.
-			_validated: Optional pre-validated ``(points_f64, unique_colours, canonical_colours)``
-				tuple to avoid re-validating in subclasses that construct ``_engine`` first.
-
-		Raises:
-			ValueError: If ``points`` is not 2D, has zero ambient dimension, is empty,
-				contains duplicate or non-finite coordinates, or
-				``len(colours) != points.shape[1]``.
-		"""
-		points_f64, unique_colours, canonical_colours = (
-			_validate_points_and_colours(points, colours) if _validated is None else _validated
-		)
-
+		"""Initialize the Python wrapper around a constructed C++ multifiltration engine."""
 		self._points: PointArray = points_f64
 		self._colour_values: tuple[int, ...] = unique_colours
 		self._colours: np.ndarray[tuple[int], np.dtype[np.uint8]] = canonical_colours
 		self._num_parameters: int = len(unique_colours)
-		self._engine: _core.ChromaticMultifiltrationBase | None = _engine
-		# Vertex index arrays grouped by canonical colour c in {0, ..., s - 1}.
-		self._indices_by_colour: list[np.ndarray[tuple[int], np.dtype[np.int64]]] = [
-			np.flatnonzero(canonical_colours == col) for col in range(self._num_parameters)
-		]
-		# Lazily allocated (n, s) cache of min_{w in X_c} ||x_v - x_w||_2^2 for boundary checks.
-		self._min_dist_sq_to_colour: np.ndarray | None = None
-
-		# Underlying simplicial complex Alpha_infty(X, mu) = Del(X, mu).
-		if _engine is not None:
-			self._base_complex: Filtration = _engine.base_complex
-			self._simplices_by_dim_cache: list[list[SimplexTuple]] | None = None
-		else:
-			self._base_complex = (
-				chromatic.delaunay(points_f64, canonical_colours)
-				if _base_complex is None
-				else _base_complex
-			)
-			simplices_by_dim: list[list[SimplexTuple]] = [
-				[] for _ in range(self._base_complex.dimension + 1)
-			]
-			for simplex in self._base_complex:
-				simplices_by_dim[simplex.dimension].append(tuple(simplex.vertices))
-			for dim_list in simplices_by_dim:
-				dim_list.sort()
-			self._simplices_by_dim_cache = simplices_by_dim
-
-	@property
-	def _simplices_by_dim(self) -> list[list[SimplexTuple]]:
-		"""Lazily materialize canonical per-dimension vertex tuples when accessed from Python."""
-		if self._simplices_by_dim_cache is None:
-			self._simplices_by_dim_cache = (
-				self._engine.simplices_by_dim() if self._engine is not None else []
-			)
-		return self._simplices_by_dim_cache
+		self._engine: _core.ChromaticMultifiltrationBase = engine
+		self._base_complex: Filtration = engine.base_complex
+		self._simplices_by_dim_cache: list[list[SimplexTuple]] | None = None
 
 	@property
 	def points(self) -> PointArray:
@@ -546,7 +190,9 @@ class ChromaticMultifiltration(ABC):
 	@property
 	def simplices_by_dim(self) -> list[list[SimplexTuple]]:
 		"""Sorted lists of canonical vertex tuples grouped by simplex dimension."""
-		return self._simplices_by_dim
+		if self._simplices_by_dim_cache is None:
+			self._simplices_by_dim_cache = self._engine.simplices_by_dim()
+		return self._simplices_by_dim_cache
 
 	def _validate_radii(self, radii: Sequence[float] | np.ndarray) -> Vector:
 		"""Convert ``radii`` to a 1D ``float64`` vector of length ``num_parameters``."""
@@ -556,112 +202,20 @@ class ChromaticMultifiltration(ABC):
 			raise ValueError(msg)
 		return radii_vec
 
-	def _get_min_dist_sq_to_colour(self) -> np.ndarray:
-		r"""Lazily compute the ``(n, s)`` matrix of minimum squared distances to each colour class.
-
-		Entry ``(v, c)`` equals :math:`\min_{w \in X_c} \|x_v - x_w\|_2^2`. Coordinates
-		are shifted by ``points[:, 0]`` before squaring to prevent far-from-origin
-		cancellation, and vertices are processed in blocks of 256 to bound temporary
-		memory.
-
-		Returns:
-			A ``float64`` array of shape ``(num_points, num_parameters)``.
-		"""
-		cached = self._min_dist_sq_to_colour
-		if cached is not None:
-			return cached
-		num_points = self._points.shape[1]
-		num_params = self._num_parameters
-		anchor = self._points[:, 0]
-		pts_shifted = self._points - anchor[:, None]
-		min_d2 = np.empty((num_points, num_params), dtype=np.float64)
-		block_size = 256
-		for col in range(num_params):
-			pts_col = pts_shifted[:, self._indices_by_colour[col]]
-			for start in range(0, num_points, block_size):
-				end = min(start + block_size, num_points)
-				diffs = pts_shifted[:, start:end, None] - pts_col[:, None, :]
-				min_d2[start:end, col] = np.min(np.sum(diffs * diffs, axis=0), axis=1)
-		self._min_dist_sq_to_colour = min_d2
-		return min_d2
-
-	def _is_born_boundary(self, verts: SimplexTuple, radii: Vector) -> bool:
-		r"""Evaluate exact boundary membership when at least one colour in ``verts`` has radius 0.
-
-		Under the boundary convention :math:`\mathcal{A}_{\infty \mathbf{q}}(X, \mu)`, if
-		:math:`r_{\mu(x_0)} = 0` for some :math:`x_0 \in \sigma`, then :math:`D(x_0, 0) = \{x_0\}`,
-		so :math:`y = x_0` is the only possible witness point. Because all input points are
-		spatially distinct, :math:`x_0` must be the unique zero-radius vertex of :math:`\sigma`
-		and must satisfy :math:`x_0 \in D(x_v, r_{\mu(v)}) \cap \mathrm{Vor}(x_v, X_{\mu(v)})`
-		for every other vertex :math:`v \in \sigma`.
-
-		Args:
-			verts: Sorted vertex tuple of a simplex with ``len(verts) >= 2``.
-			radii: Non-negative parameter vector of length ``num_parameters`` with at least
-				one zero entry among the colours present in ``verts``.
-
-		Returns:
-			``True`` if the simplex is born at ``radii``, ``False`` otherwise.
-		"""
-		zero_verts = [v for v in verts if radii[self._colours[v]] == 0.0]
-		if len(zero_verts) != 1:
-			return False
-		zero_vert = zero_verts[0]
-		zero_pt = self._points[:, zero_vert]
-		min_d2 = self._get_min_dist_sq_to_colour()
-		for vert in verts:
-			if vert == zero_vert:
-				continue
-			col = int(self._colours[vert])
-			dist_to_zero = float(np.linalg.norm(self._points[:, vert] - zero_pt))
-			if dist_to_zero > float(radii[col]) * (1.0 + _TOL):
-				return False
-			# Voronoi check: zero_pt lies in Vor(x_vert, X_col) iff ||x_vert - zero_pt|| is minimal
-			# among all points of colour col.
-			if dist_to_zero > math.sqrt(float(min_d2[zero_vert, col])) * (1.0 + _TOL):
-				return False
-		return True
-
-	@abstractmethod
-	def _is_born_interior(self, verts: SimplexTuple, radii: Vector) -> bool:
-		"""Test membership for a simplex of size ``>= 2`` when all its colour radii are positive.
-
-		Args:
-			verts: Sorted vertex tuple of a simplex in :attr:`base_complex` with
-				``len(verts) >= 2``.
-			radii: Parameter vector of length ``num_parameters`` whose entries at every
-				colour present in ``verts`` are strictly positive.
-
-		Returns:
-			``True`` if the simplex is present in the filtration at ``radii``, ``False``
-			otherwise.
-		"""
-
-	def _is_born_unchecked(self, verts: SimplexTuple, radii: Vector) -> bool:
-		"""Evaluate membership for a simplex known to belong to :attr:`base_complex`.
-
-		Skips radii shape validation, vertex sorting, and C++ hash-trie membership checks
-		for use inside hot internal loops.
-
-		Args:
-			verts: Sorted vertex tuple drawn from :attr:`simplices_by_dim`.
-			radii: Validated ``float64`` parameter vector of length ``num_parameters``.
-
-		Returns:
-			``True`` if ``verts`` is born at ``radii``, ``False`` otherwise.
-		"""
-		has_zero = False
-		for vert in verts:
-			radius_val = float(radii[self._colours[vert]])
-			if radius_val < 0.0:
-				return False
-			if radius_val == 0.0:
-				has_zero = True
-		if len(verts) == 1:
-			return True
-		if has_zero:
-			return self._is_born_boundary(verts, radii)
-		return self._is_born_interior(verts, radii)
+	def _validate_grid(self, grid: Sequence[Sequence[float] | np.ndarray]) -> list[Vector]:
+		"""Validate that ``grid`` consists of ``num_parameters`` strictly increasing 1D arrays."""
+		if len(grid) != self._num_parameters:
+			msg = f"Expected {self._num_parameters} grid axes, got {len(grid)}."
+			raise ValueError(msg)
+		axes = [np.asarray(axis, dtype=np.float64) for axis in grid]
+		for axis in axes:
+			if axis.ndim != 1 or axis.shape[0] == 0:
+				msg = "Each grid axis must be a non-empty 1D array."
+				raise ValueError(msg)
+			if np.any(np.diff(axis) <= 0.0):
+				msg = "Each grid axis must be strictly increasing."
+				raise ValueError(msg)
+		return axes
 
 	def is_born(self, simplex: Sequence[int], radii: Sequence[float] | np.ndarray) -> bool:
 		r"""Check whether ``simplex`` is present in the filtration at parameter ``radii``.
@@ -676,25 +230,10 @@ class ChromaticMultifiltration(ABC):
 			parameter ``radii``, ``False`` otherwise.
 
 		Raises:
-			ValueError: If ``radii`` does not have length :attr:`num_parameters`.
+			ValueError: If ``radii`` does not have length :attr:`num_parameters`, or if
+				``simplex`` contains negative or duplicate vertex indices.
 		"""
-		radii_vec = self._validate_radii(radii)
-		if self._engine is not None:
-			return self._engine.is_born(simplex, radii_vec)
-		verts = tuple(sorted(int(v) for v in simplex))
-		if not verts or verts not in self._base_complex:
-			return False
-		return self._is_born_unchecked(verts, radii_vec)
-
-	@property
-	def _facet_determined_above_dim(self) -> int:
-		r"""Simplex dimension above which membership is determined purely by codimension-1 facets.
-
-		By Helly's theorem in :math:`\mathbb{R}^d`, this equals the ambient dimension
-		``d`` for convex-nerve filtrations (Chromatic Alpha and Chromatic Delaunay--Čech).
-		Flag filtrations (Chromatic Delaunay--Rips) override this property to ``1``.
-		"""
-		return self._points.shape[0]
+		return self._engine.is_born(simplex, self._validate_radii(radii))
 
 	def filtration_at(self, radii: Sequence[float] | np.ndarray) -> Filtration:
 		"""Return the simplicial complex at non-negative parameter ``radii`` as a ``Filtration``.
@@ -715,221 +254,7 @@ class ChromaticMultifiltration(ABC):
 		Raises:
 			ValueError: If ``radii`` has wrong length or contains any negative entry.
 		"""
-		radii_vec = self._validate_radii(radii)
-		if self._engine is not None:
-			return self._engine.filtration_at(radii_vec)
-		return self._filtration_at_py(radii_vec)
-
-	def _filtration_at_py(self, radii_vec: Vector) -> Filtration:
-		"""Python fallback for ``filtration_at`` on subclasses without a C++ engine."""
-		if bool(np.any(radii_vec < 0.0)):
-			msg = "Radii must be non-negative for `filtration_at`."
-			raise ValueError(msg)
-		num_points = self._points.shape[1]
-		facet_dim = self._facet_determined_above_dim
-		subcomplex = Filtration(num_points, max(0, self.dimension))
-		for vert in range(num_points):
-			subcomplex.get_simplex(0, vert).set_colour(int(self._colours[vert]))
-
-		prev_born: set[SimplexTuple] = {(vert,) for vert in range(num_points)}
-		for dim in range(1, self.dimension + 1):
-			cur_born: set[SimplexTuple] = set()
-			if dim > facet_dim:
-				# By Helly's theorem (dim > ambient_dim) or flag property (dim > 1 for DelRips),
-				# a simplex of dimension > facet_dim is born iff all codim-1 facets are born.
-				for verts in self._simplices_by_dim[dim]:
-					if all(verts[:k] + verts[k + 1 :] in prev_born for k in range(len(verts))):
-						subcomplex.add_simplex(verts, 0.0)
-						cur_born.add(verts)
-			else:
-				for verts in self._simplices_by_dim[dim]:
-					# Downward closure: skip any simplex whose codim-1 facet is missing.
-					if dim >= _DIM_2D and not all(
-						verts[:k] + verts[k + 1 :] in prev_born for k in range(len(verts))
-					):
-						continue
-					if self._is_born_unchecked(verts, radii_vec):
-						subcomplex.add_simplex(verts, 0.0)
-						cur_born.add(verts)
-			prev_born = cur_born
-		subcomplex.propagate_colours()
-		return subcomplex
-
-	def _ray_birth_boundary(
-		self,
-		verts: SimplexTuple,
-		ray_dir: Vector,
-		zero_dir_verts: list[int],
-	) -> float | None:
-		r"""Compute the exact birth time along a boundary ray where some :math:`q_c = 0`.
-
-		Along the ray :math:`\mathbf{r}(t) = t \mathbf{q}`, any vertex ``v`` with
-		``ray_dir[colour(v)] == 0.0`` always has radius 0. Because all input points are
-		spatially distinct, ``verts`` can only enter along ``ray_dir`` when a unique
-		vertex ``v0`` has zero ray speed and lies in :math:`\mathrm{Vor}(x_v, X_{\mu(v)})`
-		for every other vertex ``v`` in ``verts``. In that case the exact birth time is
-		:math:`\max_{v \ne v_0} \|x_v - x_{v_0}\|_2 / q_{\mu(v)}`.
-
-		Args:
-			verts: Sorted vertex tuple of a simplex with ``len(verts) >= 2``.
-			ray_dir: Non-negative, non-zero ray direction vector of length ``num_parameters``.
-			zero_dir_verts: Non-empty list of vertices in ``verts`` whose colour has
-				``ray_dir[colour] == 0.0``.
-
-		Returns:
-			Exact non-negative birth time along ``ray_dir``, or ``None`` if the simplex
-			never enters along ``ray_dir``.
-		"""
-		if len(zero_dir_verts) != 1:
-			return None
-		zero_vert = zero_dir_verts[0]
-		zero_pt = self._points[:, zero_vert]
-		min_d2 = self._get_min_dist_sq_to_colour()
-		birth_time = 0.0
-		for vert in verts:
-			if vert == zero_vert:
-				continue
-			col = int(self._colours[vert])
-			dist_to_zero = float(np.linalg.norm(self._points[:, vert] - zero_pt))
-			if dist_to_zero > math.sqrt(float(min_d2[zero_vert, col])) * (1.0 + _TOL):
-				return None
-			if ray_dir[col] > 0.0:
-				birth_time = max(birth_time, dist_to_zero / float(ray_dir[col]))
-		return birth_time
-
-	def _closed_form_ray_birth_interior(
-		self,
-		verts: SimplexTuple,
-		ray_dir: Vector,
-	) -> float | None:
-		r"""Return an exact closed-form birth time along an interior ray if available.
-
-		On a monochromatic simplex of colour ``c``, membership at :math:`t \mathbf{q}`
-		depends solely on :math:`t q_c \ge R_{\mathrm{mono}}(\sigma)`, giving the exact
-		birth time :math:`t^* = R_{\mathrm{mono}}(\sigma) / q_c`. Subclasses may extend
-		this hook with additional closed-form cases (such as bichromatic edges in
-		Delaunay--Čech or zero-dimensional Voronoi polyhedra in Alpha).
-
-		Args:
-			verts: Sorted vertex tuple of a simplex with ``len(verts) >= 2``.
-			ray_dir: Ray direction vector whose entries at every colour present in
-				``verts`` are strictly positive.
-
-		Returns:
-			Exact birth time along ``ray_dir`` if a closed-form formula applies,
-			``math.inf`` if the simplex is provably never born along ``ray_dir``, or
-			``None`` to fall back to binary search.
-		"""
-		first_col = int(self._colours[verts[0]])
-		if all(int(self._colours[v]) == first_col for v in verts[1:]):
-			try:
-				mono_radius = self._get_mono_radius(verts)
-			except NotImplementedError:
-				return None
-			if mono_radius is not None:
-				return mono_radius / float(ray_dir[first_col])
-		return None
-
-	def _ray_birth_interior(
-		self,
-		verts: SimplexTuple,
-		ray_dir: Vector,
-		t_bound: float,
-		*,
-		lo_bound: float = 0.0,
-		expand: bool,
-		tol: float,
-	) -> float | None:
-		r"""Compute birth time along an interior ray where all present :math:`q_{\mu(v)} > 0`.
-
-		First attempts :meth:`_closed_form_ray_birth_interior`; otherwise bisects on
-		``[lo_bound, hi]`` after testing whether the simplex is already born at
-		``lo_bound`` (the maximum birth time of its codimension-1 facets).
-
-		Args:
-			verts: Sorted vertex tuple of a simplex with ``len(verts) >= 2``.
-			ray_dir: Ray direction vector positive on all colours present in ``verts``.
-			t_bound: Initial upper bracket for binary search (or hard cutoff when
-				``expand`` is ``False``).
-			lo_bound: Known non-negative lower bound on birth time (from facets).
-			expand: If ``True``, double the upper bracket up to ``_MAX_RAY_BOUND`` when
-				the simplex is not yet born at ``t_bound``.
-			tol: Stopping width for binary search.
-
-		Returns:
-			Birth time along ``ray_dir``, or ``None`` if the simplex is not born within
-			the search bound.
-		"""
-		exact_birth = self._closed_form_ray_birth_interior(verts, ray_dir)
-		if exact_birth is not None:
-			if not math.isfinite(exact_birth) or (
-				not expand and exact_birth > t_bound * (1.0 + _TOL)
-			):
-				return None
-			return max(lo_bound, exact_birth)
-
-		lo_t = max(0.0, lo_bound)
-		if not expand and lo_t > t_bound * (1.0 + _TOL):
-			return None
-		# Many simplices (e.g. obtuse triangles) enter immediately with their latest facet.
-		if self._is_born_unchecked(verts, lo_t * ray_dir):
-			return lo_t
-
-		hi_t = max(t_bound, lo_t)
-		is_born_at_hi = self._is_born_unchecked(verts, hi_t * ray_dir)
-		while expand and not is_born_at_hi and hi_t < _MAX_RAY_BOUND:
-			# In chromatic alpha complexes, circumradii of skinny simplices can exceed
-			# the point-cloud bounding-box diameter.
-			hi_t = max(hi_t * 2.0, 1.0)
-			is_born_at_hi = self._is_born_unchecked(verts, hi_t * ray_dir)
-		if not is_born_at_hi:
-			return None
-		while hi_t - lo_t > tol:
-			mid_t = 0.5 * (lo_t + hi_t)
-			if self._is_born_unchecked(verts, mid_t * ray_dir):
-				hi_t = mid_t
-			else:
-				lo_t = mid_t
-		return hi_t
-
-	def _infer_ray_bound(self, ray_dir: Vector) -> float:
-		"""Estimate an :math:`O(d n)` initial upper bracket along ``ray_dir``.
-
-		Uses the axis-aligned bounding-box diagonal of the point cloud divided by the
-		smallest positive coordinate of ``ray_dir`` (with a 10% safety factor).
-
-		Args:
-			ray_dir: Non-negative, non-zero ray direction vector of length ``num_parameters``.
-
-		Returns:
-			Positive initial upper bound for ray bisection.
-		"""
-		if self._points.shape[1] <= 1:
-			return 1.0
-		bbox_diag = float(np.linalg.norm(np.ptp(self._points, axis=1)))
-		min_pos_speed = float(np.min(ray_dir[ray_dir > 0.0]))
-		return max(1.0, (bbox_diag / min_pos_speed) * 1.1)
-
-	def _ray_birth(
-		self,
-		verts: SimplexTuple,
-		ray_dir: Vector,
-		t_bound: float,
-		*,
-		lo_bound: float = 0.0,
-		t_max: float | None,
-		tol: float,
-	) -> float | None:
-		"""Dispatch boundary vs. interior ray birth computation for a single simplex."""
-		zero_dir_verts = [v for v in verts if ray_dir[self._colours[v]] == 0.0]
-		if zero_dir_verts:
-			birth_time = self._ray_birth_boundary(verts, ray_dir, zero_dir_verts)
-			if birth_time is None or (t_max is not None and birth_time > t_bound * (1.0 + _TOL)):
-				return None
-			return max(lo_bound, birth_time)
-		return self._ray_birth_interior(
-			verts, ray_dir, t_bound, lo_bound=lo_bound, expand=(t_max is None), tol=tol
-		)
+		return self._engine.filtration_at(self._validate_radii(radii))
 
 	def slice_along_ray(
 		self,
@@ -959,497 +284,7 @@ class ChromaticMultifiltration(ABC):
 			ValueError: If ``direction`` has wrong length, has any negative entry, is the
 				zero vector, or ``t_max < 0``.
 		"""
-		ray_dir = self._validate_radii(direction)
-		if self._engine is not None:
-			return self._engine.slice_along_ray(ray_dir, t_max=t_max, tol=tol)
-		if np.any(ray_dir < 0.0) or float(np.max(ray_dir)) <= 0.0:
-			msg = "Ray direction must be non-negative and non-zero."
-			raise ValueError(msg)
-		if t_max is not None and t_max < 0.0:
-			msg = "`t_max` must be non-negative."
-			raise ValueError(msg)
-		num_points = self._points.shape[1]
-		t_bound = self._infer_ray_bound(ray_dir) if t_max is None else float(t_max)
-
-		sliced = Filtration(num_points, max(0, self.dimension))
-		for vert in range(num_points):
-			sliced.get_simplex(0, vert).set_colour(int(self._colours[vert]))
-
-		facet_dim = self._facet_determined_above_dim
-		prev_births: dict[SimplexTuple, float] = {(vert,): 0.0 for vert in range(num_points)}
-		for dim in range(1, self.dimension + 1):
-			cur_births: dict[SimplexTuple, float] = {}
-			for verts in self._simplices_by_dim[dim]:
-				lo_birth = 0.0
-				if dim >= _DIM_2D or dim > facet_dim:
-					facet_max = _max_facet_birth(verts, prev_births)
-					if facet_max is None:
-						continue
-					lo_birth = facet_max
-				# By Helly's theorem (dim > ambient_dim) or flag property (dim > 1 for DelRips),
-				# birth(sigma) equals the maximum birth time of its codimension-1 facets.
-				birth_time = (
-					lo_birth
-					if dim > facet_dim
-					else self._ray_birth(
-						verts, ray_dir, t_bound, lo_bound=lo_birth, t_max=t_max, tol=tol
-					)
-				)
-				if birth_time is not None:
-					sliced.add_simplex(verts, birth_time)
-					cur_births[verts] = birth_time
-			prev_births = cur_births
-		sliced.propagate_colours()
-		return sliced
-
-	def _boundary_min_other_radius(self, verts: SimplexTuple, zero_colour: int) -> float:
-		r"""Return the minimum radius on the remaining colour when ``r[zero_colour] == 0``.
-
-		Applies to 2-colour simplices when one colour parameter is pinned to ``0.0``.
-		Membership requires a unique vertex ``v0`` of ``zero_colour`` in ``verts`` such
-		that :math:`x_{v_0} \in \mathrm{Vor}(x_v, X_{\mu(v)})` for every other vertex
-		``v`` in ``verts``; the minimum radius on the non-zero colour is then
-		:math:`\max_{v \ne v_0} \|x_v - x_{v_0}\|_2`.
-
-		Args:
-			verts: Sorted vertex tuple of a 2-colour simplex.
-			zero_colour: Canonical colour index whose radius is held at ``0.0``.
-
-		Returns:
-			Minimum radius required for the other colour, or ``math.inf`` if ``verts``
-			cannot enter along ``r[zero_colour] == 0.0``.
-		"""
-		zero_verts = [v for v in verts if int(self._colours[v]) == zero_colour]
-		if len(zero_verts) != 1:
-			return math.inf
-		zero_vert = zero_verts[0]
-		zero_pt = self._points[:, zero_vert]
-		min_d2 = self._get_min_dist_sq_to_colour()
-		min_other = 0.0
-		for vert in verts:
-			if vert == zero_vert:
-				continue
-			col = int(self._colours[vert])
-			dist_to_zero = float(np.linalg.norm(self._points[:, vert] - zero_pt))
-			if dist_to_zero > math.sqrt(float(min_d2[zero_vert, col])) * (1.0 + _TOL):
-				return math.inf
-			if col != zero_colour:
-				min_other = max(min_other, dist_to_zero)
-		return min_other
-
-	def _get_mono_radius(self, verts: SimplexTuple) -> float | None:
-		"""Return the precomputed 1-parameter birth radius of a monochromatic simplex.
-
-		Subclasses with precomputed monochromatic radii override this method; the base
-		implementation raises :exc:`NotImplementedError` so callers fall back cleanly to
-		generic binary search without masking missing implementations.
-
-		Args:
-			verts: Sorted vertex tuple of a monochromatic simplex with ``len(verts) >= 2``.
-
-		Returns:
-			The exact 1-parameter birth radius, or ``None`` if ``verts`` is not
-			monochromatic.
-
-		Raises:
-			NotImplementedError: Always raised on the base class.
-		"""
-		msg = f"{type(self).__name__} does not implement `_get_mono_radius`."
-		raise NotImplementedError(msg)
-
-	def _pick_drop_colour(
-		self,
-		verts: SimplexTuple,  # noqa: ARG002
-		present: list[int],  # noqa: ARG002
-		axes: list[Vector],  # noqa: ARG002
-	) -> int | None:
-		"""Choose a present colour axis to eliminate via exact projection/distance, or ``None``.
-
-		Subclasses override this method to drop one colour axis during ``s >= 3`` grid
-		discretization whenever exact minimum-radius evaluation (:meth:`_min_radius_for_colour`)
-		is available for that colour.
-
-		Args:
-			verts: Sorted vertex tuple of the simplex being discretized.
-			present: Sorted list of canonical colour indices occurring in ``verts``.
-			axes: Full list of ``num_parameters`` grid coordinate arrays.
-
-		Returns:
-			Canonical colour index to eliminate, or ``None`` to use brute-force grid
-			enumeration over ``present``.
-		"""
-		return None
-
-	def _min_radius_for_colour(
-		self,
-		verts: SimplexTuple,
-		target_col: int,
-		other_radii: dict[int, float],
-	) -> float:
-		"""Compute the minimum radius on ``target_col`` needed for ``verts`` to be born.
-
-		Subclasses that support axis elimination override this method; the base
-		implementation raises :exc:`NotImplementedError` so callers fall back to binary
-		search along the dropped grid axis.
-
-		Args:
-			verts: Sorted vertex tuple of a simplex.
-			target_col: Canonical colour index whose minimum radius is requested.
-			other_radii: Mapping from every other colour present in ``verts`` to a
-				strictly positive radius value.
-
-		Returns:
-			Minimum non-negative radius for ``target_col``, or ``math.inf`` if no finite
-			radius makes ``verts`` born given ``other_radii``.
-
-		Raises:
-			NotImplementedError: Always raised on the base class.
-		"""
-		msg = f"{type(self).__name__} does not implement `_min_radius_for_colour`."
-		raise NotImplementedError(msg)
-
-	def _grid_corners_pair_generic(
-		self,
-		verts: SimplexTuple,
-		col_0: int,
-		col_1: int,
-		axis_0: Vector,
-		axis_1: Vector,
-	) -> list[tuple[int, ...]]:
-		"""Extract 2D Pareto-minimal birth indices via a galloping + binary-search staircase walk.
-
-		Walks the monotone boundary separating absent and born points on the 2D subgrid
-		``axis_0 x axis_1`` (with all other parameter entries pinned to ``0.0``). Uses
-		:func:`_first_true_left` and :func:`_first_true_right` so each step along a
-		45-degree diagonal takes one probe and long flat jumps take logarithmic probes.
-
-		Args:
-			verts: Sorted vertex tuple of a 2-colour simplex.
-			col_0: First canonical colour index present in ``verts``.
-			col_1: Second canonical colour index present in ``verts``.
-			axis_0: Strictly increasing 1D grid coordinates for ``col_0``.
-			axis_1: Strictly increasing 1D grid coordinates for ``col_1``.
-
-		Returns:
-			List of Pareto-minimal ``(i, j)`` index pairs over ``axis_0 x axis_1``.
-		"""
-		num_0 = axis_0.shape[0]
-		num_1 = axis_1.shape[0]
-		if num_0 == 0 or num_1 == 0:
-			return []
-		radii_buf = np.zeros(self._num_parameters, dtype=np.float64)
-
-		def is_born_at(idx_i: int, idx_j: int) -> bool:
-			radii_buf[col_0] = axis_0[idx_i]
-			radii_buf[col_1] = axis_1[idx_j]
-			return self._is_born_unchecked(verts, radii_buf)
-
-		if not is_born_at(num_0 - 1, num_1 - 1):
-			return []
-
-		idx_i = _first_true_left(
-			lambda idx: is_born_at(idx, num_1 - 1), 0, num_0 - 1, hi_known_true=True
-		)
-		if idx_i is None:
-			return []
-
-		idx_j = num_1 - 1
-		corners: list[tuple[int, ...]] = []
-		while idx_i < num_0 and idx_j >= 0:
-			idx_j = _first_true_right(lambda idx, cur_i=idx_i: is_born_at(cur_i, idx), 0, idx_j)
-			corners.append((idx_i, idx_j))
-			if idx_j == 0:
-				break
-			idx_j -= 1
-			next_i = _first_true_left(
-				lambda idx, cur_j=idx_j: is_born_at(idx, cur_j), idx_i + 1, num_0 - 1
-			)
-			if next_i is None:
-				break
-			idx_i = next_i
-		return corners
-
-	def _grid_corners_pair(
-		self,
-		verts: SimplexTuple,
-		col_0: int,
-		col_1: int,
-		axis_0: Vector,
-		axis_1: Vector,
-	) -> list[tuple[int, ...]]:
-		"""Extract exact Pareto-minimal 2D birth indices for a 2-colour simplex.
-
-		Subclasses override this method with vectorized closed-form or projection-based
-		curve evaluators; the base implementation delegates to the generic staircase walk.
-		"""
-		return self._grid_corners_pair_generic(verts, col_0, col_1, axis_0, axis_1)
-
-	def _validate_grid(
-		self,
-		grid: Sequence[Sequence[float] | np.ndarray],
-	) -> list[Vector]:
-		"""Validate that ``grid`` consists of ``num_parameters`` strictly increasing 1D arrays."""
-		if len(grid) != self._num_parameters:
-			msg = f"Expected {self._num_parameters} grid axes, got {len(grid)}."
-			raise ValueError(msg)
-		axes = [np.asarray(axis, dtype=np.float64) for axis in grid]
-		for axis in axes:
-			if axis.ndim != 1 or axis.shape[0] == 0:
-				msg = "Each grid axis must be a non-empty 1D array."
-				raise ValueError(msg)
-			if np.any(np.diff(axis) <= 0.0):
-				msg = "Each grid axis must be strictly increasing."
-				raise ValueError(msg)
-		return axes
-
-	def _embed_indices(
-		self,
-		present_cols: Sequence[int],
-		sub_corners: list[tuple[int, ...]],
-	) -> list[tuple[int, ...]]:
-		"""Embed grid index tuples over ``present_cols`` into full ``num_parameters`` tuples.
-
-		Any colour absent from ``present_cols`` has no effect on the simplex's membership,
-		so its minimal grid birth index is always ``0``.
-		"""
-		num_params = self._num_parameters
-		if len(present_cols) == num_params and all(present_cols[k] == k for k in range(num_params)):
-			return sub_corners
-		embedded: list[tuple[int, ...]] = []
-		for sub_corner in sub_corners:
-			full_corner = [0] * num_params
-			for pos, col in enumerate(present_cols):
-				full_corner[col] = sub_corner[pos]
-			embedded.append(tuple(full_corner))
-		return embedded
-
-	def _drop_axis_min_index(
-		self,
-		verts: SimplexTuple,
-		drop_col: int,
-		drop_axis: Vector,
-		other_map: dict[int, float],
-		radii_buf: Vector,
-		*,
-		hi_bound: int | None = None,
-	) -> int | None:
-		"""Find the smallest grid index on ``drop_axis`` where ``verts`` is born.
-
-		When every value in ``other_map`` is strictly positive, attempts the exact
-		threshold :meth:`_min_radius_for_colour` followed by ``np.searchsorted`` (with an
-		exact boundary check if the snapped index lands on ``0.0``). Falls back to
-		:func:`_first_true_left` on boundary tuples (where some other radius is ``0.0``)
-		or when the subclass does not implement :meth:`_min_radius_for_colour`.
-
-		Args:
-			verts: Sorted vertex tuple of the simplex being discretized.
-			drop_col: Canonical colour index of the eliminated axis.
-			drop_axis: Strictly increasing 1D grid array for ``drop_col``.
-			other_map: Mapping from each remaining present colour to its current grid
-				coordinate value.
-			radii_buf: Pre-allocated parameter vector with ``radii_buf[c] == other_map[c]``
-				already populated for every ``c`` in ``other_map``.
-			hi_bound: Optional inclusive upper index bound (from monotonicity pruning)
-				restricting binary search fallbacks.
-
-		Returns:
-			Smallest valid index in ``drop_axis``, or ``None`` if ``verts`` is not born
-			anywhere along ``drop_axis`` (within ``hi_bound`` for fallback search).
-		"""
-		num_drop = drop_axis.shape[0]
-		max_idx = num_drop - 1 if hi_bound is None else min(hi_bound, num_drop - 1)
-		if max_idx < 0:
-			return None
-
-		def _born_on_drop(idx_j: int) -> bool:
-			radii_buf[drop_col] = drop_axis[idx_j]
-			return self._is_born_unchecked(verts, radii_buf)
-
-		if any(val == 0.0 for val in other_map.values()):
-			return _first_true_left(_born_on_drop, 0, max_idx)
-
-		try:
-			r_star = self._min_radius_for_colour(verts, drop_col, other_map)
-		except NotImplementedError:
-			return _first_true_left(_born_on_drop, 0, max_idx)
-
-		if not math.isfinite(r_star):
-			return None
-		j_min = int(np.searchsorted(drop_axis, r_star * (1.0 - _TOL), side="left"))
-		if j_min < num_drop and drop_axis[j_min] == 0.0:
-			# Verify exact boundary support when interior threshold r_star == 0.0 lands on 0.0.
-			radii_buf[drop_col] = 0.0
-			if not self._is_born_unchecked(verts, radii_buf):
-				j_min = int(np.searchsorted(drop_axis, 0.0, side="right"))
-		return j_min if j_min < num_drop else None
-
-	def _grid_corners_drop_axis(
-		self,
-		verts: SimplexTuple,
-		present: list[int],
-		drop_col: int,
-		axes: list[Vector],
-	) -> list[tuple[int, ...]]:
-		"""Compute minimal birth indices over ``present`` by eliminating axis ``drop_col``.
-
-		Iterates over the Cartesian product of the remaining ``len(present) - 1`` grid
-		axes in lexicographic order and exploits coordinatewise monotonicity to prune
-		dominated work in two ways:
-
-		1. Along each innermost row (fixed ``other_idx[:-1]``), tracks the running best
-			dropped-axis index ``j_ub``. Any subsequent tuple with ``j_min >= j_ub`` is
-			dominated, and once ``j_ub == 0`` the remainder of the row is skipped.
-		2. Whenever ``j_min == 0``, appends ``other_idx`` to ``zero_frontier`` so that
-			any later tuple coordinatewise ``>=`` an entry of ``zero_frontier`` is skipped
-			before calling :meth:`_min_radius_for_colour`.
-
-		Args:
-			verts: Sorted vertex tuple of a simplex with ``len(present) >= 3``.
-			present: Sorted list of canonical colour indices occurring in ``verts``.
-			drop_col: Canonical colour index chosen for elimination.
-			axes: Full list of ``num_parameters`` grid coordinate arrays.
-
-		Returns:
-			Lexicographically sorted list of Pareto-minimal full-grid index tuples.
-		"""
-		other_cols = [col for col in present if col != drop_col]
-		drop_axis = axes[drop_col]
-		num_drop = drop_axis.shape[0]
-		radii_buf = np.zeros(self._num_parameters, dtype=np.float64)
-
-		candidates: list[tuple[int, ...]] = []
-		zero_frontier: list[tuple[int, ...]] = []
-		prev_prefix: tuple[int, ...] | None = None
-		j_ub = num_drop
-
-		for other_idx in np.ndindex(*(axes[col].shape[0] for col in other_cols)):
-			row_prefix = other_idx[:-1]
-			if row_prefix != prev_prefix:
-				prev_prefix = row_prefix
-				j_ub = num_drop
-			# Monotonicity pruning: skip if already saturated on this row or dominated by a
-			# previously discovered (other_idx', j_min == 0) corner.
-			if j_ub == 0 or _dominated_by_frontier(other_idx, zero_frontier):
-				continue
-
-			other_vals = [
-				float(axes[col][idx]) for col, idx in zip(other_cols, other_idx, strict=True)
-			]
-			if any(val < 0.0 for val in other_vals):
-				continue
-			other_map = dict(zip(other_cols, other_vals, strict=True))
-			for col, val in other_map.items():
-				radii_buf[col] = val
-
-			hi_bound = j_ub if j_ub < num_drop else num_drop - 1
-			j_min = self._drop_axis_min_index(
-				verts, drop_col, drop_axis, other_map, radii_buf, hi_bound=hi_bound
-			)
-			if j_min is None or j_min >= j_ub:
-				continue
-			j_ub = j_min
-			if j_min == 0:
-				zero_frontier.append(other_idx)
-			full_corner = [0] * self._num_parameters
-			for col, idx_c in zip(other_cols, other_idx, strict=True):
-				full_corner[col] = idx_c
-			full_corner[drop_col] = j_min
-			candidates.append(tuple(full_corner))
-		return _pareto_minimal(candidates)
-
-	def _minimal_grid_indices_nd(
-		self,
-		verts: SimplexTuple,
-		present: list[int],
-		axes: list[Vector],
-	) -> list[tuple[int, ...]]:
-		"""Brute-force Pareto-minimal grid birth indices over the axes in ``present``."""
-		radii_buf = np.zeros(self._num_parameters, dtype=np.float64)
-		born_indices: list[tuple[int, ...]] = []
-		for sub_idx in np.ndindex(*(axes[col].shape[0] for col in present)):
-			for col, idx_c in zip(present, sub_idx, strict=True):
-				radii_buf[col] = axes[col][idx_c]
-			if self._is_born_unchecked(verts, radii_buf):
-				born_indices.append(sub_idx)
-		return self._embed_indices(present, _pareto_minimal(born_indices))
-
-	def _grid_corners_mono(
-		self,
-		verts: SimplexTuple,
-		col: int,
-		axis: Vector,
-	) -> list[tuple[int, ...]]:
-		"""Compute the unique minimal grid birth corner for a monochromatic simplex.
-
-		A monochromatic simplex of colour ``col`` depends only on parameter ``col`` and
-		has at most one critical birth corner (with index ``0`` on every other axis).
-		"""
-		if len(verts) == 1:
-			mono_threshold: float | None = 0.0
-		else:
-			try:
-				mono_threshold = self._get_mono_radius(verts)
-			except NotImplementedError:
-				mono_threshold = None
-
-		if mono_threshold is None:
-			radii_buf = np.zeros(self._num_parameters, dtype=np.float64)
-
-			def _born_mono(idx: int) -> bool:
-				radii_buf[col] = axis[idx]
-				return self._is_born_unchecked(verts, radii_buf)
-
-			idx_found = _first_true_left(_born_mono, 0, axis.shape[0] - 1)
-		else:
-			idx_c = int(np.searchsorted(axis, mono_threshold * (1.0 - _TOL), side="left"))
-			idx_found = idx_c if idx_c < axis.shape[0] else None
-
-		if idx_found is None:
-			return []
-		return [tuple(idx_found if k == col else 0 for k in range(self._num_parameters))]
-
-	def _grid_corners_simplex(
-		self,
-		verts: SimplexTuple,
-		axes: list[Vector],
-	) -> list[tuple[int, ...]]:
-		"""Dispatch grid birth corner extraction for a simplex by its set of present colours."""
-		present = sorted({int(self._colours[v]) for v in verts})
-		if len(present) == 1:
-			return self._grid_corners_mono(verts, present[0], axes[present[0]])
-
-		if len(present) == _BIPARAM:
-			col_0, col_1 = present
-			sub_corners = self._grid_corners_pair(verts, col_0, col_1, axes[col_0], axes[col_1])
-			return self._embed_indices(present, sub_corners)
-
-		drop_col = self._pick_drop_colour(verts, present, axes)
-		if drop_col is not None:
-			return self._grid_corners_drop_axis(verts, present, drop_col, axes)
-		return self._minimal_grid_indices_nd(verts, present, axes)
-
-	def _helly_grid_corners(
-		self,
-		verts: SimplexTuple,
-		corners_idx: dict[SimplexTuple, list[tuple[int, ...]]],
-		axes: list[Vector],
-	) -> list[tuple[int, ...]]:
-		"""Derive grid birth corners for a high-dimensional simplex from its codim-1 facets.
-
-		Applies whenever ``dim(verts) > _facet_determined_above_dim`` (Helly's theorem for
-		convex nerves or the flag property for Delaunay--Rips), intersecting the already
-		computed upper sets of all ``len(verts)`` codimension-1 facets.
-		"""
-		facet_corners: list[list[tuple[int, ...]]] = []
-		for omit_pos in range(len(verts)):
-			facet = verts[:omit_pos] + verts[omit_pos + 1 :]
-			fc = corners_idx.get(facet)
-			if not fc:
-				return []
-			facet_corners.append(fc)
-		if self._num_parameters == _BIPARAM:
-			return _intersect_staircases_2d(facet_corners, axes[0].shape[0], axes[1].shape[0])
-		return _intersect_upper_sets_nd(facet_corners)
+		return self._engine.slice_along_ray(self._validate_radii(direction), t_max=t_max, tol=tol)
 
 	def to_multicritical_grid(
 		self,
@@ -1473,33 +308,7 @@ class ChromaticMultifiltration(ABC):
 			ValueError: If ``grid`` has wrong length or any axis is empty or not strictly
 				increasing.
 		"""
-		axes = self._validate_grid(grid)
-		if self._engine is not None:
-			return self._engine.to_multicritical_grid(axes, as_indices=as_indices)
-		facet_dim = self._facet_determined_above_dim
-		corners_idx: dict[SimplexTuple, list[tuple[int, ...]]] = {}
-		result: dict[SimplexTuple, Any] = {}
-
-		for dim in range(self.dimension + 1):
-			for verts in self._simplices_by_dim[dim]:
-				if dim > facet_dim:
-					# By Helly's theorem (dim > ambient_dim) or flag property (dim > 1 for
-					# DelRips), the birth upper set of verts is the intersection of the birth
-					# upper sets of its codimension-1 facets.
-					corners = self._helly_grid_corners(verts, corners_idx, axes)
-				else:
-					corners = self._grid_corners_simplex(verts, axes)
-				if not corners:
-					continue
-				corners_idx[verts] = corners
-				if as_indices:
-					result[verts] = corners
-				else:
-					result[verts] = [
-						tuple(float(axes[k][idx[k]]) for k in range(self._num_parameters))
-						for idx in corners
-					]
-		return result
+		return self._engine.to_multicritical_grid(self._validate_grid(grid), as_indices=as_indices)
 
 	def to_multipers(
 		self,
@@ -1576,6 +385,53 @@ class ChromaticMultifiltration(ABC):
 			grades_str = " ".join(f"{pt[0]:.12g} {pt[1]:.12g}" for pt in births)
 			lines.append(f"{verts_str} ; {grades_str}")
 		return "\n".join(lines) + "\n"
+
+	# Internal C++ engine delegates used by unit tests to cross-check fast paths against generic
+	# strategies.
+	def _pick_drop_colour(
+		self,
+		verts: SimplexTuple,
+		present: list[int],  # noqa: ARG002
+		axes: list[Vector],
+	) -> int | None:
+		return self._engine.pick_drop_colour(verts, axes)
+
+	def _grid_corners_drop_axis(
+		self,
+		verts: SimplexTuple,
+		present: list[int],  # noqa: ARG002
+		drop_col: int,
+		axes: list[Vector],
+	) -> list[tuple[int, ...]]:
+		return self._engine.grid_corners_drop_axis(verts, drop_col, axes)
+
+	def _minimal_grid_indices_nd(
+		self,
+		verts: SimplexTuple,
+		present: list[int],  # noqa: ARG002
+		axes: list[Vector],
+	) -> list[tuple[int, ...]]:
+		return self._engine.minimal_grid_indices_nd(verts, axes)
+
+	def _grid_corners_pair(
+		self,
+		verts: SimplexTuple,
+		col_0: int,
+		col_1: int,
+		axis_0: Vector,
+		axis_1: Vector,
+	) -> list[tuple[int, ...]]:
+		return self._engine.grid_corners_pair(verts, col_0, col_1, axis_0, axis_1)
+
+	def _grid_corners_pair_generic(
+		self,
+		verts: SimplexTuple,
+		col_0: int,
+		col_1: int,
+		axis_0: Vector,
+		axis_1: Vector,
+	) -> list[tuple[int, ...]]:
+		return self._engine.grid_corners_pair_generic(verts, col_0, col_1, axis_0, axis_1)
 
 
 from .alpha import ChromaticAlphaMultifiltration  # noqa: E402
