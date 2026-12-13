@@ -12,24 +12,42 @@
 
 namespace chalc::multifiltration {
 
-// Relative tolerance for 2D halfplane feasibility, tightness, and vertex deduplication.
+// Relative tolerance for 2D halfplane feasibility, boundary tightness, and
+// vertex deduplication in `intersect_halfplanes_2d`.
 inline constexpr double HP_TOL = 1e-9;
-// Relative singular-value cutoff for determining numerical rank in affine-subspace SVD solves.
+
+// Relative singular-value cutoff for determining numerical rank in the
+// full-SVD fallback of `solve_affine_subspace`.
 inline constexpr double RANK_TOL = 1e-10;
 
-// Result of solving an affine equality system {y in R^d : eq_a * y = eq_b}.
+// Affine subspace parameterization shared with `chalc::geometry`.
 using chalc::geometry::AffineSubspaceSolution;
 
-// Result of pruning a 2D halfplane intersection {u in R^2 : normals * u <= rhs}.
+// Result of pruning a 2D convex polygon {u in R^2 : normals * u <= rhs}:
+//   - `normals` (num_active x 2) and `rhs` (num_active): active non-redundant
+//     unit-normal halfplanes supporting an edge or ray of the polygon.
+//   - `vertices` (num_verts x 2): deduplicated finite vertices of the polygon.
 struct Halfplane2DResult {
-	Eigen::MatrixXd normals;   // shape (num_active, 2)
-	Eigen::VectorXd rhs;       // length num_active
-	Eigen::MatrixXd vertices;  // shape (num_verts, 2)
+	Eigen::MatrixXd normals;
+	Eigen::VectorXd rhs;
+	Eigen::MatrixXd vertices;
 };
 
-// Solve the affine equality subspace {y in R^d : eq_a * y = eq_b} with closed-form fast paths
-// for 0, 1 (2D/3D), 2 (2D/3D), and 3 (3D) unit-normal rows and a single full SVD fallback
-// with explicit overdetermined consistency checking. Returns std::nullopt if inconsistent.
+// Solve the affine equality subspace {y in R^d : eq_a * y = eq_b} with
+// closed-form fast paths for 0, 1 (2D/3D), 2 (2D/3D), and 3 (3D) unit-normal
+// rows (via `chalc::geometry::solve_affine_subspace_closed_form`), falling
+// back to a single full JacobiSVD with explicit overdetermined residual
+// verification.
+//
+// Parameters:
+//   eq_a:        matrix of shape (num_eq, ambient_dim) with unit-norm rows.
+//   eq_b:        right-hand side vector of length `num_eq`.
+//   ambient_dim: ambient Euclidean dimension d (> 0).
+//   local_scale: positive local length scale used for overdetermined residual
+//                verification when num_eq > rank.
+//
+// Returns the affine parameterization `{rank, y0, q_basis}`, or std::nullopt
+// if the equality system is inconsistent.
 [[nodiscard]]
 auto solve_affine_subspace(
 	const Eigen::Ref<const Eigen::MatrixXd>& eq_a,
@@ -38,18 +56,48 @@ auto solve_affine_subspace(
 	double                                   local_scale
 ) -> std::optional<AffineSubspaceSolution>;
 
-// Compute active non-redundant halfplanes and deduplicated finite vertices of the 2D convex
-// polygon {u in R^2 : normals * u <= rhs}. Returns std::nullopt if antiparallel halfplanes
-// prove the intersection is empty.
+// Compute active non-redundant halfplanes and deduplicated finite vertices of
+// the 2D convex polygon {u in R^2 : normals * u <= rhs}, where each row of
+// `normals` has unit Euclidean norm.
+//
+// First merges parallel halfplanes (retaining the tightest right-hand side)
+// and rejects contradictory antiparallel pairs; then solves all non-parallel
+// pairwise line intersections via Cramer's rule, filters feasible vertices,
+// and retains only halfplanes supporting a positive-length boundary edge
+// (>= 2 tight vertices) or an unbounded boundary ray (1 tight vertex with a
+// feasible recession tangent).
+//
+// Returns std::nullopt if antiparallel halfplanes prove the polygon is empty.
 [[nodiscard]]
 auto intersect_halfplanes_2d(
 	const Eigen::Ref<const Eigen::MatrixXd>& normals,
 	const Eigen::Ref<const Eigen::VectorXd>& rhs
 ) -> std::optional<Halfplane2DResult>;
 
-// Precomputed 2D polygon KKT data structure for evaluating 2-colour Chromatic Alpha birth curves.
+// Precomputed KKT evaluation structure for a 2-colour multiparameter chromatic
+// alpha simplex whose Voronoi intersection polyhedron P(sigma) has intrinsic
+// affine dimension 2.
+//
+// Given two representative centers c_0, c_1 in the 2D affine plane of P(sigma)
+// and active halfplanes `normals * u <= rhs`, the exact minimum planar distance
+// r_1^*(r_0) = min { ||u - c_1||_2 : u in P(sigma), ||u - c_0||_2 <= r_0 }
+// is attained by one of five exhaustive KKT candidate families:
+//   - Case 1 (static): c_1 itself when c_1 lies inside P(sigma).
+//   - Case 2 (static): any finite vertex of P(sigma).
+//   - Case 3 (static): orthogonal projection of c_1 onto any clipped boundary
+//     edge of P(sigma).
+//   - Case 4 (radial ray): intersection of the circle S(c_0, r_0) with the ray
+//     from c_0 toward c_1, clipped to parameter interval [ray_lo, ray_hi] inside P.
+//   - Case 5 (circle-line): intersections of S(c_0, r_0) with each active
+//     boundary line parameterized by signed arc length t from the orthogonal
+//     foot of c_0 onto that line, clipped to [line_t_min[k], line_t_max[k]].
+//
+// Cases 1-3 are stored in parallel arrays `(static_d0, static_d1)` giving
+// (||u - c_0||_2, ||u - c_1||_2) for each static point u; Case 5 stores the
+// per-line perpendicular offsets and clipped parameter intervals so evaluating
+// r_1^*(r_0) for any r_0 takes O(num_static + num_lines) scalar operations.
 struct AlphaEdgeCurve2D {
-	double              dist01{0.0};
+	double              dist_01{0.0};
 	double              ray_lo{1.0};
 	double              ray_hi{-1.0};
 	std::vector<double> static_d0;
@@ -62,13 +110,28 @@ struct AlphaEdgeCurve2D {
 	double              scale{1.0};
 };
 
-// Anchor-shifted affine-subspace representation of a simplex's Voronoi intersection P(sigma).
+// Anchor-shifted, affine-subspace-reduced representation of a simplex's
+// chromatic Voronoi intersection polyhedron
+//     P(sigma) = \bigcap_{c in mu(sigma)} \bigcap_{v in sigma_c} Vor_c(v).
+//
+// Coordinates are shifted by `anchor = x_{v_0}` (where v_0 is the first
+// representative vertex) to prevent far-from-origin cancellation. Depending on
+// the intrinsic affine dimension `aff_dim = ambient_dim - rank(eq_a)`:
+//   - aff_dim == 0: unique point `point` (or std::nullopt if P(sigma) is empty).
+//   - aff_dim == 1: 1D line segment/ray `line_origin + s * line_dir` clipped to
+//     `s in [s_min, s_max]`.
+//   - aff_dim == 2: 2D convex polygon in orthonormal plane coordinates with
+//     projected representative centers `local_centers` (2 x m), squared
+//     orthogonal heights `perp_dist_sq` (m), pruned halfplanes `(normals, rhs)`,
+//     finite `vertices`, and (for 2-colour simplices) a precomputed `edge_curve`.
+//   - aff_dim >= 3: raw anchor-shifted linear constraints `(eq_a, eq_b, ineq_a,
+//     ineq_b)` passed to NLopt SLSQP (`_solver.h`).
 struct AlphaPolyhedron {
 	int                                   aff_dim{0};
 	std::vector<std::pair<Colour, Index>> colour_reps;
 	Eigen::VectorXd                       anchor;
 	std::optional<Eigen::VectorXd>        point;          // aff_dim == 0
-	Eigen::VectorXd                       line_p0;        // aff_dim == 1
+	Eigen::VectorXd                       line_origin;    // aff_dim == 1
 	Eigen::VectorXd                       line_dir;       // aff_dim == 1
 	double                                s_min{0.0};     // aff_dim == 1
 	double                                s_max{0.0};     // aff_dim == 1
@@ -82,17 +145,34 @@ struct AlphaPolyhedron {
 	Eigen::VectorXd                       eq_b;           // aff_dim >= 3
 	Eigen::MatrixXd                       ineq_a;         // aff_dim >= 3
 	Eigen::VectorXd                       ineq_b;         // aff_dim >= 3
+
+	// Return a non-owning `LinearConstraints` view of `(eq_a, eq_b, ineq_a, ineq_b)`
+	// for passing into NLopt SLSQP helpers.
+	[[nodiscard]]
+	auto linear_constraints_view() const noexcept -> LinearConstraints {
+		return LinearConstraints{
+			.eq_a   = eq_a.rows() > 0 ? &eq_a : nullptr,
+			.eq_b   = eq_b.size() > 0 ? &eq_b : nullptr,
+			.ineq_a = ineq_a.rows() > 0 ? &ineq_a : nullptr,
+			.ineq_b = ineq_b.size() > 0 ? &ineq_b : nullptr,
+		};
+	}
 };
 
 // C++ engine for the multiparameter chromatic alpha filtration.
-// Calls chalc::alpha_parallel once to obtain Del(X, mu), monochromatic alpha radii, and the
-// same-colour Voronoi adjacency graph, and lazily caches anchor-shifted affine-reduced
-// AlphaPolyhedron objects per simplex in a thread-safe lock-free-read arena.
+//
+// Calls `chalc::alpha_parallel<DOUBLE>` once during construction to obtain the
+// chromatic Delaunay complex Del(X, mu), exact 1-parameter diagonal birth times
+// t*(sigma) for every simplex, monochromatic alpha birth radii, and the
+// same-colour Voronoi adjacency graph (monochromatic edges of Del(X, mu)).
+// Anchor-shifted `AlphaPolyhedron` objects are built lazily on first access per
+// simplex and stored in a thread-safe arena with lock-free acquire/release reads.
 class AlphaEngine final : public ChromaticMultifiltrationBase {
   public:
 	AlphaEngine(Eigen::MatrixXd points, std::vector<Colour> colours);
 
-	// Diagnostic helper returning the intrinsic affine dimension of P(simplex) (or -1 if absent).
+	// Diagnostic helper returning the intrinsic affine dimension of P(simplex),
+	// or -1 if `simplex` is not present in `base_complex_`.
 	[[nodiscard]]
 	auto poly_aff_dim_for_verts(std::span<const int64_t> simplex) const -> int;
 
@@ -155,6 +235,8 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 	) const -> std::vector<GridTuple> override;
 
   private:
+	// Raw anchor-shifted equality and inequality constraints defining P(sigma)
+	// in ambient coordinates before affine subspace reduction.
 	struct SimplexConstraints {
 		Eigen::VectorXd                       anchor;
 		std::vector<std::pair<Colour, Index>> colour_reps;
@@ -164,13 +246,20 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		Eigen::VectorXd                       ineq_b;
 	};
 
+	// Return the cached `AlphaPolyhedron` for `(dim, id)`, building and
+	// publishing it thread-safely on first access.
 	[[nodiscard]]
 	auto get_poly(Index dim, Index id, std::span<const Index> verts) const
 		-> const AlphaPolyhedron&;
 
+	// Assemble unit-normalized equidistance equalities and same-colour Voronoi
+	// halfspace inequalities for `verts` in anchor-shifted coordinates.
 	[[nodiscard]]
 	auto simplex_constraints(std::span<const Index> verts) const -> SimplexConstraints;
 
+	// Project `ineq_a * y <= ineq_b` and representative centers into an
+	// intrinsic 2D plane (either the ambient R^2 when y0/q_basis are null, or
+	// the affine plane y0 + q_basis * u in R^d) and prune redundant halfplanes.
 	[[nodiscard]]
 	auto build_plane_polyhedron(
 		const Eigen::VectorXd&                       anchor,
@@ -181,14 +270,17 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		const Eigen::VectorXd&                       ineq_b
 	) const -> AlphaPolyhedron;
 
+	// Build the affine-reduced `AlphaPolyhedron` representation for `verts`.
 	[[nodiscard]]
 	auto build_polyhedron(std::span<const Index> verts) const -> AlphaPolyhedron;
 
+	// Evaluate interior birth of a simplex from its prebuilt `AlphaPolyhedron`.
 	[[nodiscard]]
 	auto
 	is_born_poly(const AlphaPolyhedron& poly, const Eigen::Ref<const Eigen::VectorXd>& radii) const
 		-> bool;
 
+	// Exact 1D minimum birth radius on `target_col` given other colour radii.
 	[[nodiscard]]
 	auto min_radius_1d(
 		std::span<const Index>                     verts,
@@ -196,6 +288,10 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		const std::array<double, MAX_NUM_COLOURS>& other_radii
 	) const -> double;
 
+	// Specialized 2-colour grid discretization for 3D (and higher-dimensional)
+	// aff_dim >= 3 simplices (specifically 3D (1, 1) bichromatic edges), using
+	// precomputed empty/saturation cutoffs, straight-segment clipping, diagonal
+	// birth pruning, and warm-started SLSQP projection along the shorter axis.
 	[[nodiscard]]
 	auto grid_corners_alpha_edge_3d(
 		std::span<const Index>                   verts,
@@ -204,14 +300,19 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		const Eigen::Ref<const Eigen::VectorXd>& axis_0,
 		const Eigen::Ref<const Eigen::VectorXd>& axis_1,
 		const AlphaPolyhedron&                   poly,
-		double                                   t_diag
+		double                                   diagonal_birth
 	) const -> std::vector<GridTuple>;
 
-	// Monochromatic 1-parameter alpha radii indexed by [dim][id] (NaN for polychromatic).
+	// Monochromatic 1-parameter alpha birth radii indexed as [dim][dense_id]
+	// (NaN for polychromatic simplices).
 	std::vector<std::vector<double>> mono_radius_by_dim_;
-	// Same-colour Voronoi adjacency lists indexed by vertex ID.
+
+	// Same-colour Voronoi adjacency graph: `voronoi_neighbors_[v]` lists all
+	// vertices of colour `colours_[v]` connected to `v` by a monochromatic edge
+	// in `base_complex_`.
 	std::vector<std::vector<Index>> voronoi_neighbors_;
-	// Thread-safe lock-free-read lazy polyhedron cache indexed by [dim][id].
+
+	// Thread-safe lock-free-read lazy polyhedron cache indexed by [dim][dense_id].
 	std::vector<std::unique_ptr<std::atomic<const AlphaPolyhedron*>[]>> poly_ptrs_;
 	mutable std::mutex                                                  poly_mutex_;
 	mutable std::vector<std::unique_ptr<AlphaPolyhedron>>               poly_arena_;

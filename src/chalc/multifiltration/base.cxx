@@ -13,13 +13,32 @@ namespace chalc::multifiltration {
 
 namespace {
 
+// Stack buffer capacity for simplex vertex lists and facet pointer arrays
+// before spilling to heap allocation (covers simplices up to dimension 63).
 constexpr size_t SIMPLEX_STACK_CAP = 64;
 
+// Validate inputs and either adopt a prebuilt base complex (e.g., 1-parameter
+// chromatic alpha passed in from AlphaEngine) or compute the chromatic Delaunay
+// triangulation in parallel.
+[[nodiscard]]
 auto build_base_complex(
 	const Eigen::MatrixXd&     points,
 	const std::vector<Colour>& colours,
 	std::optional<Filtration>  prebuilt
 ) -> Filtration {
+	validate_point_cloud_and_colours(points, colours);
+	if (prebuilt.has_value()) {
+		return std::move(*prebuilt);
+	}
+	return chalc::delaunay<CGAL::Parallel_tag>(points, colours);
+}
+
+}  // namespace
+
+void validate_point_cloud_and_colours(
+	const Eigen::MatrixXd&     points,
+	const std::vector<Colour>& colours
+) {
 	if (points.rows() <= 0) {
 		throw std::invalid_argument("Ambient dimension of `points` must be positive.");
 	}
@@ -31,18 +50,12 @@ auto build_base_complex(
 			"Length of `colours` must equal number of columns in `points`."
 		);
 	}
-	for (const Colour c: colours) {
-		if (c >= MAX_NUM_COLOURS) {
+	for (const Colour col: colours) {
+		if (col >= MAX_NUM_COLOURS) {
 			throw std::invalid_argument("Colour index exceeds MAX_NUM_COLOURS.");
 		}
 	}
-	if (prebuilt.has_value()) {
-		return std::move(*prebuilt);
-	}
-	return chalc::delaunay<CGAL::Parallel_tag>(points, colours);
 }
-
-}  // namespace
 
 ChromaticMultifiltrationBase::ChromaticMultifiltrationBase(
 	Eigen::MatrixXd           points,
@@ -52,42 +65,54 @@ ChromaticMultifiltrationBase::ChromaticMultifiltrationBase(
 	points_(std::move(points)),
 	colours_(std::move(colours)),
 	base_complex_(build_base_complex(points_, colours_, std::move(prebuilt_base_complex))) {
-	Colour max_col = 0;
-	for (const Colour c: colours_) {
-		max_col = std::max(max_col, c);
+	Colour max_colour = 0;
+	for (const Colour col: colours_) {
+		max_colour = std::max(max_colour, col);
 	}
-	num_parameters_ = static_cast<uint8_t>(max_col + 1);
+	num_parameters_ = static_cast<uint8_t>(max_colour + 1);
 
 	indices_by_colour_.resize(num_parameters_);
-	for (size_t v = 0; v < colours_.size(); ++v) {
-		indices_by_colour_[colours_[v]].push_back(static_cast<Index>(v));
+	for (size_t vert = 0; vert < colours_.size(); ++vert) {
+		indices_by_colour_[colours_[vert]].push_back(static_cast<Index>(vert));
 	}
 
+	// Pre-flatten simplex vertex sequences per dimension for O(1) cache-friendly
+	// access, and pre-sort dense IDs lexicographically by vertex tuple for
+	// deterministic iteration order in Python exports.
 	const Index max_dim = base_complex_.dimension();
 	flat_verts_by_dim_.resize(static_cast<size_t>(max_dim) + 1);
 	ordered_ids_by_dim_.resize(static_cast<size_t>(max_dim) + 1);
 
 	for (Index dim = 0; dim <= max_dim; ++dim) {
-		const Index  count  = base_complex_.size_in_dimension(dim);
-		const size_t stride = static_cast<size_t>(dim) + 1;
-		auto&        flat   = flat_verts_by_dim_[static_cast<size_t>(dim)];
-		flat.resize(static_cast<size_t>(count) * stride);
-		for (Index id = 0; id < count; ++id) {
+		const Index  num_simplices = base_complex_.size_in_dimension(dim);
+		const size_t stride        = static_cast<size_t>(dim) + 1;
+		auto&        flat_verts    = flat_verts_by_dim_[static_cast<size_t>(dim)];
+		flat_verts.resize(static_cast<size_t>(num_simplices) * stride);
+		for (Index id = 0; id < num_simplices; ++id) {
 			base_complex_.vertex_idxs_into(
 				dim,
 				id,
-				std::span<Index>{flat}.subspan(static_cast<size_t>(id) * stride, stride)
+				std::span<Index>{flat_verts}.subspan(static_cast<size_t>(id) * stride, stride)
 			);
 		}
 
-		auto& order = ordered_ids_by_dim_[static_cast<size_t>(dim)];
-		order.resize(count);
-		std::iota(order.begin(), order.end(), Index{0});
-		std::sort(order.begin(), order.end(), [&flat, stride](const Index lhs, const Index rhs) {
-			const Index* a = flat.data() + static_cast<size_t>(lhs) * stride;
-			const Index* b = flat.data() + static_cast<size_t>(rhs) * stride;
-			return std::lexicographical_compare(a, a + stride, b, b + stride);
-		});
+		auto& sorted_ids = ordered_ids_by_dim_[static_cast<size_t>(dim)];
+		sorted_ids.resize(num_simplices);
+		std::iota(sorted_ids.begin(), sorted_ids.end(), Index{0});
+		std::sort(
+			sorted_ids.begin(),
+			sorted_ids.end(),
+			[&flat_verts, stride](const Index lhs_id, const Index rhs_id) {
+				const Index* lhs_ptr = flat_verts.data() + static_cast<size_t>(lhs_id) * stride;
+				const Index* rhs_ptr = flat_verts.data() + static_cast<size_t>(rhs_id) * stride;
+				return std::lexicographical_compare(
+					lhs_ptr,
+					lhs_ptr + stride,
+					rhs_ptr,
+					rhs_ptr + stride
+				);
+			}
+		);
 	}
 }
 
@@ -113,8 +138,8 @@ void ChromaticMultifiltrationBase::validate_grid(const std::vector<Eigen::Vector
 		if (axis.size() == 0) {
 			throw std::invalid_argument("Each grid axis must be a non-empty 1D array.");
 		}
-		for (Eigen::Index i = 1; i < axis.size(); ++i) {
-			if (!(axis[i] > axis[i - 1])) {
+		for (Eigen::Index idx = 1; idx < axis.size(); ++idx) {
+			if (!(axis[idx] > axis[idx - 1])) {
 				throw std::invalid_argument("Each grid axis must be strictly increasing.");
 			}
 		}
@@ -123,35 +148,36 @@ void ChromaticMultifiltrationBase::validate_grid(const std::vector<Eigen::Vector
 
 auto ChromaticMultifiltrationBase::resolve_simplex(const std::span<const int64_t> simplex) const
 	-> std::optional<std::pair<Index, Index>> {
-	const size_t k = simplex.size();
-	if (k == 0) {
+	const size_t num_verts_in_simplex = simplex.size();
+	if (num_verts_in_simplex == 0) {
 		return std::nullopt;
 	}
-	const Index num_verts = base_complex_.num_vertices();
-	const Index max_dim   = base_complex_.dimension();
+	const Index total_verts = base_complex_.num_vertices();
+	const Index max_dim     = base_complex_.dimension();
 
 	std::array<Index, SIMPLEX_STACK_CAP> stack_buf{};
 	std::vector<Index>                   heap_buf;
-	Index*                               buf_ptr = stack_buf.data();
-	if (k > SIMPLEX_STACK_CAP) {
-		heap_buf.resize(k);
-		buf_ptr = heap_buf.data();
+	Index*                               verts_ptr = stack_buf.data();
+	if (num_verts_in_simplex > SIMPLEX_STACK_CAP) {
+		heap_buf.resize(num_verts_in_simplex);
+		verts_ptr = heap_buf.data();
 	}
 
-	bool out_of_range = (k - 1 > static_cast<size_t>(max_dim));
-	for (size_t i = 0; i < k; ++i) {
-		const int64_t v = simplex[i];
-		if (v < 0) {
+	bool out_of_range = (num_verts_in_simplex - 1 > static_cast<size_t>(max_dim));
+	for (size_t i = 0; i < num_verts_in_simplex; ++i) {
+		const int64_t vert = simplex[i];
+		if (vert < 0) {
 			throw std::invalid_argument("Vertex label must be non-negative.");
 		}
-		if (static_cast<uint64_t>(v) >= static_cast<uint64_t>(num_verts)) {
+		if (static_cast<uint64_t>(vert) >= static_cast<uint64_t>(total_verts)) {
 			out_of_range = true;
 		} else {
-			buf_ptr[i] = static_cast<Index>(v);
+			verts_ptr[i] = static_cast<Index>(vert);
 		}
 	}
 	if (out_of_range) {
-		// Still check duplicates on raw input for consistency with Filtration::has_simplex.
+		// Still reject duplicate vertices even when an index is out of range,
+		// matching `Filtration::has_simplex` validation semantics.
 		std::vector<int64_t> sorted_raw(simplex.begin(), simplex.end());
 		std::sort(sorted_raw.begin(), sorted_raw.end());
 		if (std::adjacent_find(sorted_raw.begin(), sorted_raw.end()) != sorted_raw.end()) {
@@ -160,17 +186,17 @@ auto ChromaticMultifiltrationBase::resolve_simplex(const std::span<const int64_t
 		return std::nullopt;
 	}
 
-	std::span<Index> verts(buf_ptr, k);
-	std::sort(verts.begin(), verts.end());
-	if (std::adjacent_find(verts.begin(), verts.end()) != verts.end()) {
+	std::span<Index> sorted_verts(verts_ptr, num_verts_in_simplex);
+	std::sort(sorted_verts.begin(), sorted_verts.end());
+	if (std::adjacent_find(sorted_verts.begin(), sorted_verts.end()) != sorted_verts.end()) {
 		throw std::invalid_argument("Vertex sequence contains duplicate vertices.");
 	}
 
-	const Index id = base_complex_.find_simplex_sorted_unchecked(verts);
-	if (id == INVALID_IDX) {
+	const Index simplex_id = base_complex_.find_simplex_sorted_unchecked(sorted_verts);
+	if (simplex_id == INVALID_IDX) {
 		return std::nullopt;
 	}
-	return std::make_pair(static_cast<Index>(k - 1), id);
+	return std::make_pair(static_cast<Index>(num_verts_in_simplex - 1), simplex_id);
 }
 
 auto ChromaticMultifiltrationBase::present_colours(
@@ -181,47 +207,65 @@ auto ChromaticMultifiltrationBase::present_colours(
 	Colours mask  = base_complex_.colours_at(dim, id);
 	size_t  count = 0;
 	while (mask != 0) {
-		const int c   = std::countr_zero(mask);
-		buf[count++]  = static_cast<Colour>(c);
-		mask         &= static_cast<Colours>(mask - 1);
+		const int col  = std::countr_zero(mask);
+		buf[count++]   = static_cast<Colour>(col);
+		mask          &= static_cast<Colours>(mask - 1);
 	}
 	return {buf.data(), count};
 }
 
 auto ChromaticMultifiltrationBase::min_dist_sq_to_colour() const -> const Eigen::MatrixXd& {
 	std::call_once(min_dist_sq_once_, [this]() {
-		const Eigen::Index    num_points  = points_.cols();
-		const Eigen::MatrixXd pts_shifted = points_.colwise() - points_.col(0);
+		const Eigen::Index num_points = points_.cols();
+		// Shift by points_.col(0) before squaring to prevent far-from-origin
+		// cancellation across all pairwise distances.
+		const Eigen::MatrixXd shifted_pts = points_.colwise() - points_.col(0);
 
 		min_dist_sq_to_colour_.resize(num_points, static_cast<Eigen::Index>(num_parameters_));
 		for (uint8_t col = 0; col < num_parameters_; ++col) {
-			const auto& col_indices = indices_by_colour_[col];
-			for (Eigen::Index v = 0; v < num_points; ++v) {
-				double min_d2 = std::numeric_limits<double>::infinity();
-				for (const Index w: col_indices) {
-					const double d2 =
-						(pts_shifted.col(v) - pts_shifted.col(static_cast<Eigen::Index>(w)))
-							.squaredNorm();
-					if (d2 < min_d2) {
-						min_d2 = d2;
+			const auto& colour_verts = indices_by_colour_[col];
+			for (Eigen::Index vert = 0; vert < num_points; ++vert) {
+				double min_sq_dist = std::numeric_limits<double>::infinity();
+				for (const Index candidate: colour_verts) {
+					const double sq_dist = (shifted_pts.col(vert) -
+					                        shifted_pts.col(static_cast<Eigen::Index>(candidate)))
+					                           .squaredNorm();
+					if (sq_dist < min_sq_dist) {
+						min_sq_dist = sq_dist;
 					}
 				}
-				min_dist_sq_to_colour_(v, static_cast<Eigen::Index>(col)) = min_d2;
+				min_dist_sq_to_colour_(vert, static_cast<Eigen::Index>(col)) = min_sq_dist;
 			}
 		}
 	});
 	return min_dist_sq_to_colour_;
 }
 
+auto ChromaticMultifiltrationBase::is_nearest_of_colour(
+	const Index  zero_vert,
+	const Index  other_vert,
+	const double dist_to_zero
+) const -> bool {
+	const auto&  min_sq_dists = min_dist_sq_to_colour();
+	const Colour other_col    = colours_[other_vert];
+	const double voronoi_dist = std::sqrt(
+		min_sq_dists(static_cast<Eigen::Index>(zero_vert), static_cast<Eigen::Index>(other_col))
+	);
+	return dist_to_zero <= voronoi_dist * (1.0 + GEOM_TOL);
+}
+
 auto ChromaticMultifiltrationBase::is_born_boundary(
 	const std::span<const Index>             verts,
 	const Eigen::Ref<const Eigen::VectorXd>& radii
 ) const -> bool {
+	// A point with radius 0 collapses its closed ball to a single point {x_u}.
+	// Because distinct input points have distinct spatial coordinates, a
+	// simplex with >= 2 zero-radius vertices can never have a common point.
 	Index  zero_vert  = INVALID_IDX;
 	size_t zero_count = 0;
-	for (const Index v: verts) {
-		if (radii[colours_[v]] == 0.0) {
-			zero_vert = v;
+	for (const Index vert: verts) {
+		if (radii[colours_[vert]] == 0.0) {
+			zero_vert = vert;
 			++zero_count;
 		}
 	}
@@ -229,20 +273,20 @@ auto ChromaticMultifiltrationBase::is_born_boundary(
 		return false;
 	}
 
-	const auto& min_d2  = min_dist_sq_to_colour();
-	const auto  zero_pt = points_.col(static_cast<Eigen::Index>(zero_vert));
-	for (const Index v: verts) {
-		if (v == zero_vert) {
+	// The unique zero-radius point `zero_pt` is the only candidate witness; it
+	// must lie inside the ball and colour-c Voronoi cell of every other vertex.
+	const auto zero_pt = points_.col(static_cast<Eigen::Index>(zero_vert));
+	for (const Index other_vert: verts) {
+		if (other_vert == zero_vert) {
 			continue;
 		}
-		const Colour col          = colours_[v];
-		const double dist_to_zero = (points_.col(static_cast<Eigen::Index>(v)) - zero_pt).norm();
-		if (dist_to_zero > radii[col] * (1.0 + GEOM_TOL)) {
+		const Colour other_col = colours_[other_vert];
+		const double dist_to_zero =
+			(points_.col(static_cast<Eigen::Index>(other_vert)) - zero_pt).norm();
+		if (dist_to_zero > radii[other_col] * (1.0 + GEOM_TOL)) {
 			return false;
 		}
-		const double vor_thresh =
-			std::sqrt(min_d2(static_cast<Eigen::Index>(zero_vert), static_cast<Eigen::Index>(col)));
-		if (dist_to_zero > vor_thresh * (1.0 + GEOM_TOL)) {
+		if (!is_nearest_of_colour(zero_vert, other_vert, dist_to_zero)) {
 			return false;
 		}
 	}
@@ -256,9 +300,9 @@ auto ChromaticMultifiltrationBase::boundary_min_other_radius(
 	constexpr double inf        = std::numeric_limits<double>::infinity();
 	Index            zero_vert  = INVALID_IDX;
 	size_t           zero_count = 0;
-	for (const Index v: verts) {
-		if (colours_[v] == zero_colour) {
-			zero_vert = v;
+	for (const Index vert: verts) {
+		if (colours_[vert] == zero_colour) {
+			zero_vert = vert;
 			++zero_count;
 		}
 	}
@@ -266,25 +310,62 @@ auto ChromaticMultifiltrationBase::boundary_min_other_radius(
 		return inf;
 	}
 
-	const auto& min_d2    = min_dist_sq_to_colour();
-	const auto  zero_pt   = points_.col(static_cast<Eigen::Index>(zero_vert));
-	double      min_other = 0.0;
-	for (const Index v: verts) {
-		if (v == zero_vert) {
+	const auto zero_pt          = points_.col(static_cast<Eigen::Index>(zero_vert));
+	double     min_other_radius = 0.0;
+	for (const Index other_vert: verts) {
+		if (other_vert == zero_vert) {
 			continue;
 		}
-		const Colour col          = colours_[v];
-		const double dist_to_zero = (points_.col(static_cast<Eigen::Index>(v)) - zero_pt).norm();
-		const double vor_thresh =
-			std::sqrt(min_d2(static_cast<Eigen::Index>(zero_vert), static_cast<Eigen::Index>(col)));
-		if (dist_to_zero > vor_thresh * (1.0 + GEOM_TOL)) {
+		const double dist_to_zero =
+			(points_.col(static_cast<Eigen::Index>(other_vert)) - zero_pt).norm();
+		if (!is_nearest_of_colour(zero_vert, other_vert, dist_to_zero)) {
 			return inf;
 		}
-		if (col != zero_colour) {
-			min_other = std::max(min_other, dist_to_zero);
+		if (colours_[other_vert] != zero_colour) {
+			min_other_radius = std::max(min_other_radius, dist_to_zero);
 		}
 	}
-	return min_other;
+	return min_other_radius;
+}
+
+auto ChromaticMultifiltrationBase::snap_pair_curve_to_grid(
+	const std::span<const Index>             verts,
+	const Colour                             col_first,
+	const Colour                             col_second,
+	const Eigen::Ref<const Eigen::VectorXd>& axis_first,
+	const Eigen::Ref<const Eigen::VectorXd>& axis_second,
+	const Eigen::Ref<const Eigen::VectorXd>& threshold_second,
+	const bool                               swapped
+) const -> std::vector<GridTuple> {
+	constexpr double inf = std::numeric_limits<double>::infinity();
+	const double     r_second_at_zero_first =
+		axis_has_zero(axis_first) ? boundary_min_other_radius(verts, col_first) : inf;
+	const double r_first_at_zero_second =
+		axis_has_zero(axis_second) ? boundary_min_other_radius(verts, col_second) : inf;
+	return corners_from_curve_2d(
+		axis_first,
+		axis_second,
+		threshold_second,
+		r_second_at_zero_first,
+		r_first_at_zero_second,
+		swapped
+	);
+}
+
+auto ChromaticMultifiltrationBase::grid_corners_bichromatic_edge(
+	const std::span<const Index>             verts,
+	const Colour                             col_0,
+	const Colour                             col_1,
+	const Eigen::Ref<const Eigen::VectorXd>& axis_0,
+	const Eigen::Ref<const Eigen::VectorXd>& axis_1,
+	const double                             edge_length
+) const -> std::vector<GridTuple> {
+	constexpr double inf = std::numeric_limits<double>::infinity();
+	Eigen::VectorXd  r1_threshold(axis_0.size());
+	for (Eigen::Index idx = 0; idx < axis_0.size(); ++idx) {
+		r1_threshold[idx] = (axis_0[idx] > 0.0) ? std::max(0.0, edge_length - axis_0[idx]) : inf;
+	}
+	return snap_pair_curve_to_grid(verts, col_0, col_1, axis_0, axis_1, r1_threshold);
 }
 
 auto ChromaticMultifiltrationBase::is_born_unchecked(
@@ -293,20 +374,20 @@ auto ChromaticMultifiltrationBase::is_born_unchecked(
 	const std::span<const Index>             verts,
 	const Eigen::Ref<const Eigen::VectorXd>& radii
 ) const -> bool {
-	bool has_zero = false;
-	for (const Index v: verts) {
-		const double r_val = radii[colours_[v]];
-		if (r_val < 0.0) {
+	bool has_zero_radius = false;
+	for (const Index vert: verts) {
+		const double radius = radii[colours_[vert]];
+		if (radius < 0.0) {
 			return false;
 		}
-		if (r_val == 0.0) {
-			has_zero = true;
+		if (radius == 0.0) {
+			has_zero_radius = true;
 		}
 	}
 	if (dim == 0) {
 		return true;
 	}
-	if (has_zero) {
+	if (has_zero_radius) {
 		return is_born_boundary(verts, radii);
 	}
 	return is_born_interior(dim, id, verts, radii);
@@ -338,20 +419,23 @@ auto ChromaticMultifiltrationBase::filtration_at(
 	const Index facet_dim  = facet_determined_above_dim();
 
 	Filtration subcomplex(num_points, max_dim);
-	for (Index v = 0; v < num_points; ++v) {
-		subcomplex.set_vertex_colour(v, colours_[v]);
+	for (Index vert = 0; vert < num_points; ++vert) {
+		subcomplex.set_vertex_colour(vert, colours_[vert]);
 	}
 
-	std::vector<uint8_t> prev_born(num_points, 1);
+	// Sweep bottom-up by dimension so every simplex can skip geometric checks
+	// if any codimension-1 facet failed to be born (downward closure), and
+	// simplices above `facet_dim` are accepted directly once all facets are born.
+	std::vector<uint8_t> prev_dim_born(num_points, 1);
 	for (Index dim = 1; dim <= max_dim; ++dim) {
-		const Index          count = base_complex_.size_in_dimension(dim);
-		std::vector<uint8_t> cur_born(count, 0);
+		const Index          num_simplices = base_complex_.size_in_dimension(dim);
+		std::vector<uint8_t> cur_dim_born(num_simplices, 0);
 
-		for (Index id = 0; id < count; ++id) {
+		for (Index id = 0; id < num_simplices; ++id) {
 			if (dim > facet_dim || dim >= 2) {
 				bool all_facets_born = true;
-				base_complex_.for_each_facet(dim, id, [&](const Index fid) {
-					if (prev_born[fid] == 0) {
+				base_complex_.for_each_facet(dim, id, [&](const Index facet_id) {
+					if (prev_dim_born[facet_id] == 0) {
 						all_facets_born = false;
 					}
 				});
@@ -363,10 +447,10 @@ auto ChromaticMultifiltrationBase::filtration_at(
 			const auto verts = verts_of(dim, id);
 			if (dim > facet_dim || is_born_unchecked(dim, id, verts, radii)) {
 				subcomplex.add_simplex_sorted_unchecked(verts, 0.0);
-				cur_born[id] = 1;
+				cur_dim_born[id] = 1;
 			}
 		}
-		prev_born = std::move(cur_born);
+		prev_dim_born = std::move(cur_dim_born);
 	}
 	subcomplex.propagate_colours();
 	return subcomplex;
@@ -378,15 +462,15 @@ auto ChromaticMultifiltrationBase::infer_ray_bound(
 	if (points_.cols() <= 1) {
 		return 1.0;
 	}
-	const Eigen::VectorXd spans     = points_.rowwise().maxCoeff() - points_.rowwise().minCoeff();
-	const double          bbox_diag = spans.norm();
-	double                min_pos   = std::numeric_limits<double>::infinity();
-	for (Eigen::Index k = 0; k < ray_dir.size(); ++k) {
-		if (ray_dir[k] > 0.0 && ray_dir[k] < min_pos) {
-			min_pos = ray_dir[k];
+	const Eigen::VectorXd coord_spans = points_.rowwise().maxCoeff() - points_.rowwise().minCoeff();
+	const double          bbox_diag   = coord_spans.norm();
+	double                min_pos_rate = std::numeric_limits<double>::infinity();
+	for (Eigen::Index col = 0; col < ray_dir.size(); ++col) {
+		if (ray_dir[col] > 0.0 && ray_dir[col] < min_pos_rate) {
+			min_pos_rate = ray_dir[col];
 		}
 	}
-	return std::max(1.0, (bbox_diag / min_pos) * 1.1);
+	return std::max(1.0, (bbox_diag / min_pos_rate) * 1.1);
 }
 
 auto ChromaticMultifiltrationBase::ray_birth_boundary(
@@ -394,26 +478,28 @@ auto ChromaticMultifiltrationBase::ray_birth_boundary(
 	const Eigen::Ref<const Eigen::VectorXd>& ray_dir,
 	const std::span<const Index>             zero_dir_verts
 ) const -> std::optional<double> {
+	// Along a ray r(t) = t * ray_dir with ray_dir[c] == 0 for some present
+	// colour, r(t) remains on the boundary hyperplane for all t >= 0. Birth
+	// requires a unique zero-speed vertex `zero_vert` lying in the colour-c
+	// Voronoi cell of every other vertex v, entering at t = max_v ||v - u|| / q_{mu(v)}.
 	if (zero_dir_verts.size() != 1) {
 		return std::nullopt;
 	}
 	const Index zero_vert  = zero_dir_verts[0];
 	const auto  zero_pt    = points_.col(static_cast<Eigen::Index>(zero_vert));
-	const auto& min_d2     = min_dist_sq_to_colour();
 	double      birth_time = 0.0;
-	for (const Index v: verts) {
-		if (v == zero_vert) {
+	for (const Index other_vert: verts) {
+		if (other_vert == zero_vert) {
 			continue;
 		}
-		const Colour col          = colours_[v];
-		const double dist_to_zero = (points_.col(static_cast<Eigen::Index>(v)) - zero_pt).norm();
-		const double vor_thresh =
-			std::sqrt(min_d2(static_cast<Eigen::Index>(zero_vert), static_cast<Eigen::Index>(col)));
-		if (dist_to_zero > vor_thresh * (1.0 + GEOM_TOL)) {
+		const Colour other_col = colours_[other_vert];
+		const double dist_to_zero =
+			(points_.col(static_cast<Eigen::Index>(other_vert)) - zero_pt).norm();
+		if (!is_nearest_of_colour(zero_vert, other_vert, dist_to_zero)) {
 			return std::nullopt;
 		}
-		if (ray_dir[col] > 0.0) {
-			birth_time = std::max(birth_time, dist_to_zero / ray_dir[col]);
+		if (ray_dir[other_col] > 0.0) {
+			birth_time = std::max(birth_time, dist_to_zero / ray_dir[other_col]);
 		}
 	}
 	return birth_time;
@@ -425,10 +511,12 @@ auto ChromaticMultifiltrationBase::closed_form_ray_birth_interior(
 	const std::span<const Index>             verts,
 	const Eigen::Ref<const Eigen::VectorXd>& ray_dir
 ) const -> std::optional<double> {
+	// A monochromatic simplex depends only on a single colour coordinate c, so
+	// its exact ray birth time is simply mono_radius / ray_dir[c].
 	if (std::popcount(base_complex_.colours_at(dim, id)) == 1) {
-		const auto mono_r = get_mono_radius(dim, id, verts);
-		if (mono_r.has_value()) {
-			return *mono_r / ray_dir[colours_[verts[0]]];
+		const auto mono_radius = get_mono_radius(dim, id, verts);
+		if (mono_radius.has_value()) {
+			return *mono_radius / ray_dir[colours_[verts[0]]];
 		}
 	}
 	return std::nullopt;
@@ -453,31 +541,35 @@ auto ChromaticMultifiltrationBase::ray_birth_interior(
 		return std::max(lo_bound, *exact_birth);
 	}
 
+	// Start bisection at `lo_bound` (the maximum birth time across all facets).
 	double lo_t = std::max(0.0, lo_bound);
 	if (!expand && lo_t > t_bound * (1.0 + GEOM_TOL)) {
 		return std::nullopt;
 	}
-	Eigen::VectorXd scaled = lo_t * ray_dir;
-	if (is_born_unchecked(dim, id, verts, scaled)) {
+	Eigen::VectorXd scaled_radii = lo_t * ray_dir;
+	if (is_born_unchecked(dim, id, verts, scaled_radii)) {
 		return lo_t;
 	}
 
+	// Establish an upper bracket `hi_t` where the simplex is born (doubling
+	// geometrically up to MAX_RAY_BOUND if no user `t_max` was specified).
 	double hi_t        = std::max(t_bound, lo_t);
-	scaled             = hi_t * ray_dir;
-	bool is_born_at_hi = is_born_unchecked(dim, id, verts, scaled);
+	scaled_radii       = hi_t * ray_dir;
+	bool is_born_at_hi = is_born_unchecked(dim, id, verts, scaled_radii);
 	while (expand && !is_born_at_hi && hi_t < MAX_RAY_BOUND) {
 		hi_t          = std::max(hi_t * 2.0, 1.0);
-		scaled        = hi_t * ray_dir;
-		is_born_at_hi = is_born_unchecked(dim, id, verts, scaled);
+		scaled_radii  = hi_t * ray_dir;
+		is_born_at_hi = is_born_unchecked(dim, id, verts, scaled_radii);
 	}
 	if (!is_born_at_hi) {
 		return std::nullopt;
 	}
 
+	// Standard bisection preserving invariant: not born at lo_t, born at hi_t.
 	while (hi_t - lo_t > tol) {
 		const double mid_t = 0.5 * (lo_t + hi_t);
-		scaled             = mid_t * ray_dir;
-		if (is_born_unchecked(dim, id, verts, scaled)) {
+		scaled_radii       = mid_t * ray_dir;
+		if (is_born_unchecked(dim, id, verts, scaled_radii)) {
 			hi_t = mid_t;
 		} else {
 			lo_t = mid_t;
@@ -499,15 +591,15 @@ auto ChromaticMultifiltrationBase::ray_birth(
 	std::array<Index, SIMPLEX_STACK_CAP> zero_stack{};
 	std::vector<Index>                   zero_heap;
 	size_t                               zero_count = 0;
-	for (const Index v: verts) {
-		if (ray_dir[colours_[v]] == 0.0) {
+	for (const Index vert: verts) {
+		if (ray_dir[colours_[vert]] == 0.0) {
 			if (zero_count < SIMPLEX_STACK_CAP) {
-				zero_stack[zero_count++] = v;
+				zero_stack[zero_count++] = vert;
 			} else {
 				if (zero_heap.empty()) {
 					zero_heap.assign(zero_stack.begin(), zero_stack.end());
 				}
-				zero_heap.push_back(v);
+				zero_heap.push_back(vert);
 				++zero_count;
 			}
 		}
@@ -545,30 +637,33 @@ auto ChromaticMultifiltrationBase::slice_along_ray(
 	const double t_bound    = t_max.has_value() ? *t_max : infer_ray_bound(direction);
 
 	Filtration sliced(num_points, max_dim);
-	for (Index v = 0; v < num_points; ++v) {
-		sliced.set_vertex_colour(v, colours_[v]);
+	for (Index vert = 0; vert < num_points; ++vert) {
+		sliced.set_vertex_colour(vert, colours_[vert]);
 	}
 
+	// Bottom-up dimension sweep: every simplex uses the maximum birth time of
+	// its codimension-1 facets as a tight lower bound (and exact birth time
+	// above `facet_dim`), skipping any simplex with an unborn facet.
 	constexpr double    nan_val = std::numeric_limits<double>::quiet_NaN();
-	std::vector<double> prev_births(num_points, 0.0);
+	std::vector<double> prev_dim_births(num_points, 0.0);
 
 	for (Index dim = 1; dim <= max_dim; ++dim) {
-		const Index         count = base_complex_.size_in_dimension(dim);
-		std::vector<double> cur_births(count, nan_val);
+		const Index         num_simplices = base_complex_.size_in_dimension(dim);
+		std::vector<double> cur_dim_births(num_simplices, nan_val);
 
-		for (Index id = 0; id < count; ++id) {
-			double lo_birth = 0.0;
+		for (Index id = 0; id < num_simplices; ++id) {
+			double max_facet_birth = 0.0;
 			if (dim >= 2 || dim > facet_dim) {
-				bool missing_facet = false;
-				base_complex_.for_each_facet(dim, id, [&](const Index fid) {
-					const double fb = prev_births[fid];
-					if (std::isnan(fb)) {
-						missing_facet = true;
-					} else if (fb > lo_birth) {
-						lo_birth = fb;
+				bool has_missing_facet = false;
+				base_complex_.for_each_facet(dim, id, [&](const Index facet_id) {
+					const double facet_birth = prev_dim_births[facet_id];
+					if (std::isnan(facet_birth)) {
+						has_missing_facet = true;
+					} else if (facet_birth > max_facet_birth) {
+						max_facet_birth = facet_birth;
 					}
 				});
-				if (missing_facet) {
+				if (has_missing_facet) {
 					continue;
 				}
 			}
@@ -576,16 +671,17 @@ auto ChromaticMultifiltrationBase::slice_along_ray(
 			const auto            verts = verts_of(dim, id);
 			std::optional<double> birth_time;
 			if (dim > facet_dim) {
-				birth_time = lo_birth;
+				birth_time = max_facet_birth;
 			} else {
-				birth_time = ray_birth(dim, id, verts, direction, t_bound, lo_birth, t_max, tol);
+				birth_time =
+					ray_birth(dim, id, verts, direction, t_bound, max_facet_birth, t_max, tol);
 			}
 			if (birth_time.has_value()) {
 				sliced.add_simplex_sorted_unchecked(verts, *birth_time);
-				cur_births[id] = *birth_time;
+				cur_dim_births[id] = *birth_time;
 			}
 		}
-		prev_births = std::move(cur_births);
+		prev_dim_births = std::move(cur_dim_births);
 	}
 	sliced.propagate_colours();
 	return sliced;
@@ -600,90 +696,106 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 	const Eigen::Ref<const Eigen::VectorXd>& axis_0,
 	const Eigen::Ref<const Eigen::VectorXd>& axis_1
 ) const -> std::vector<GridTuple> {
-	const int num_0 = static_cast<int>(axis_0.size());
-	const int num_1 = static_cast<int>(axis_1.size());
-	if (num_0 == 0 || num_1 == 0) {
+	const int num_axis_0 = static_cast<int>(axis_0.size());
+	const int num_axis_1 = static_cast<int>(axis_1.size());
+	if (num_axis_0 == 0 || num_axis_1 == 0) {
 		return {};
 	}
 
-	const auto t_diag_opt  = diagonal_birth_time(dim, id);
-	const int  i_below_end = t_diag_opt.has_value()
-	                             ? lower_bound_index(axis_0, (*t_diag_opt) / (1.0 + DIAG_PRUNE_TOL))
-	                             : 0;
-	const int  j_below_end = t_diag_opt.has_value()
-	                             ? lower_bound_index(axis_1, (*t_diag_opt) / (1.0 + DIAG_PRUNE_TOL))
-	                             : 0;
-	const int  i_above_start =
-		t_diag_opt.has_value() ? lower_bound_index(axis_0, (*t_diag_opt) * (1.0 + DIAG_PRUNE_TOL))
-		                       : num_0;
+	// Precompute 1-parameter diagonal birth bounds t*(sigma):
+	//   - No point in (-inf, t*)^2 can be born: if row i has axis_0[i] < t*,
+	//     any born column j must satisfy j >= j_below_end (and symmetrically).
+	//   - Every point in [t*, +inf)^2 is guaranteed born: once i >= i_above_start
+	//     and j >= j_above_start, we can shrink upper search brackets without
+	//     extra predicate calls.
+	const auto diagonal_birth = diagonal_birth_time(dim, id);
+	const int  i_below_end =
+		diagonal_birth.has_value()
+	        ? lower_bound_index(axis_0, (*diagonal_birth) / (1.0 + DIAG_PRUNE_TOL))
+	        : 0;
+	const int j_below_end =
+		diagonal_birth.has_value()
+	        ? lower_bound_index(axis_1, (*diagonal_birth) / (1.0 + DIAG_PRUNE_TOL))
+	        : 0;
+	const int i_above_start =
+		diagonal_birth.has_value()
+	        ? lower_bound_index(axis_0, (*diagonal_birth) * (1.0 + DIAG_PRUNE_TOL))
+	        : num_axis_0;
 	const int j_above_start =
-		t_diag_opt.has_value() ? lower_bound_index(axis_1, (*t_diag_opt) * (1.0 + DIAG_PRUNE_TOL))
-		                       : num_1;
+		diagonal_birth.has_value()
+	        ? lower_bound_index(axis_1, (*diagonal_birth) * (1.0 + DIAG_PRUNE_TOL))
+	        : num_axis_1;
 
-	// Downward-square pruning: (-inf, t*)^2 cannot contain any born grid point.
-	if (t_diag_opt.has_value() && num_0 - 1 < i_below_end && num_1 - 1 < j_below_end) {
+	// If the entire grid lies strictly inside (-inf, t*)^2, return empty immediately.
+	if (diagonal_birth.has_value() && num_axis_0 - 1 < i_below_end &&
+	    num_axis_1 - 1 < j_below_end) {
 		return {};
 	}
 
 	Eigen::VectorXd radii_buf  = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(num_parameters_));
-	auto            is_born_at = [&](const int idx_i, const int idx_j) -> bool {
-		radii_buf[col_0] = axis_0[idx_i];
-		radii_buf[col_1] = axis_1[idx_j];
+	auto            is_born_at = [&](const int row_i, const int col_j) -> bool {
+		radii_buf[col_0] = axis_0[row_i];
+		radii_buf[col_1] = axis_1[col_j];
 		return is_born_unchecked(dim, id, verts, radii_buf);
 	};
 
-	const bool top_right_guaranteed = (i_above_start < num_0 && j_above_start < num_1);
-	if (!top_right_guaranteed && !is_born_at(num_0 - 1, num_1 - 1)) {
+	const bool top_right_guaranteed = (i_above_start < num_axis_0 && j_above_start < num_axis_1);
+	if (!top_right_guaranteed && !is_born_at(num_axis_0 - 1, num_axis_1 - 1)) {
 		return {};
 	}
 
-	const int init_lo_i = (num_1 - 1 < j_below_end) ? i_below_end : 0;
-	const int init_hi_i =
-		(num_1 - 1 >= j_above_start && i_above_start < num_0) ? i_above_start : (num_0 - 1);
-	const auto first_i = first_true_left(
-		[&](const int idx) {
-			return is_born_at(idx, num_1 - 1);
+	// Find the first row `first_i` where the simplex is born along the top edge
+	// j = num_axis_1 - 1.
+	const int  init_lo_i = (num_axis_1 - 1 < j_below_end) ? i_below_end : 0;
+	const int  init_hi_i = (num_axis_1 - 1 >= j_above_start && i_above_start < num_axis_0)
+	                           ? i_above_start
+	                           : (num_axis_0 - 1);
+	const auto first_i   = first_true_left(
+		[&](const int row_i) {
+			return is_born_at(row_i, num_axis_1 - 1);
 		},
 		init_lo_i,
 		init_hi_i,
-		true
+		/*hi_known_true=*/true
 	);
 	if (!first_i.has_value()) {
 		return {};
 	}
 
-	int                    idx_i = *first_i;
-	int                    idx_j = num_1 - 1;
+	// Walk the monotone staircase from top-left toward bottom-right:
+	//   1. At current `row_i`, gallop leftward from `col_j` to find the minimal
+	//      born column, emitting Pareto corner (row_i, col_j).
+	//   2. Step down to `col_j - 1` and gallop rightward from `row_i + 1` to
+	//      locate the next row where the staircase drops again.
+	int                    row_i = *first_i;
+	int                    col_j = num_axis_1 - 1;
 	std::vector<GridTuple> corners;
-	while (idx_i < num_0 && idx_j >= 0) {
-		// If axis_0[idx_i] >= t* and axis_1[j_above_start] >= t*, (idx_i, j_above_start) is born.
-		if (idx_i >= i_above_start && j_above_start < idx_j) {
-			idx_j = j_above_start;
+	while (row_i < num_axis_0 && col_j >= 0) {
+		if (row_i >= i_above_start && j_above_start < col_j) {
+			col_j = j_above_start;
 		}
-		// If axis_0[idx_i] < t*, any born j must satisfy axis_1[j] >= t* (j >= j_below_end).
-		const int j_lo = (idx_i < i_below_end) ? std::min(j_below_end, idx_j) : 0;
-		idx_j          = first_true_right(
-			[&](const int idx) {
-				return is_born_at(idx_i, idx);
+		const int j_lo_bound = (row_i < i_below_end) ? std::min(j_below_end, col_j) : 0;
+		col_j                = first_true_right(
+			[&](const int cand_j) {
+				return is_born_at(row_i, cand_j);
 			},
-			j_lo,
-			idx_j
+			j_lo_bound,
+			col_j
 		);
-		corners.push_back(GridTuple::make_pair(idx_i, idx_j));
-		if (idx_j == 0) {
+		corners.push_back(GridTuple::make_pair(row_i, col_j));
+		if (col_j == 0) {
 			break;
 		}
-		--idx_j;
-		// If axis_1[idx_j] < t*, any born next_i must satisfy axis_0[next_i] >= t* (i >=
-		// i_below_end).
+
+		--col_j;
 		const int next_lo_i =
-			(idx_j < j_below_end) ? std::max(idx_i + 1, i_below_end) : (idx_i + 1);
+			(col_j < j_below_end) ? std::max(row_i + 1, i_below_end) : (row_i + 1);
 		const bool hi_known =
-			(idx_j >= j_above_start && i_above_start < num_0 && next_lo_i <= i_above_start);
-		const int  next_hi_i = hi_known ? i_above_start : (num_0 - 1);
+			(col_j >= j_above_start && i_above_start < num_axis_0 && next_lo_i <= i_above_start);
+		const int  next_hi_i = hi_known ? i_above_start : (num_axis_0 - 1);
 		const auto next_i    = first_true_left(
-			[&](const int idx) {
-				return is_born_at(idx, idx_j);
+			[&](const int cand_i) {
+				return is_born_at(cand_i, col_j);
 			},
 			next_lo_i,
 			next_hi_i,
@@ -692,7 +804,7 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 		if (!next_i.has_value()) {
 			break;
 		}
-		idx_i = *next_i;
+		row_i = *next_i;
 	}
 	return corners;
 }
@@ -714,14 +826,14 @@ auto ChromaticMultifiltrationBase::embed_indices(
 	const std::vector<GridTuple>& sub_corners
 ) const -> std::vector<GridTuple> {
 	if (present_cols.size() == num_parameters_) {
-		bool identity = true;
-		for (uint8_t k = 0; k < num_parameters_; ++k) {
-			if (present_cols[k] != k) {
-				identity = false;
+		bool is_identity_map = true;
+		for (uint8_t col = 0; col < num_parameters_; ++col) {
+			if (present_cols[col] != col) {
+				is_identity_map = false;
 				break;
 			}
 		}
-		if (identity) {
+		if (is_identity_map) {
 			return sub_corners;
 		}
 	}
@@ -758,35 +870,38 @@ auto ChromaticMultifiltrationBase::drop_axis_min_index(
 		return std::nullopt;
 	}
 
-	auto born_on_drop = [&](const int idx_j) -> bool {
-		radii_buf[drop_col] = drop_axis[idx_j];
+	auto born_on_drop = [&](const int drop_idx) -> bool {
+		radii_buf[drop_col] = drop_axis[drop_idx];
 		return is_born_unchecked(dim, id, verts, radii_buf);
 	};
 
+	// If any non-dropped present colour has radius 0, we are on a boundary
+	// hyperplane where `min_radius_for_colour` does not apply; gallop directly.
 	for (const Colour col: other_cols) {
 		if (other_radii[col] == 0.0) {
 			return first_true_left(born_on_drop, min_idx, max_idx);
 		}
 	}
 
-	const auto r_star_opt = min_radius_for_colour(dim, id, verts, drop_col, other_radii);
-	if (!r_star_opt.has_value()) {
+	const auto min_radius_opt = min_radius_for_colour(dim, id, verts, drop_col, other_radii);
+	if (!min_radius_opt.has_value()) {
 		return first_true_left(born_on_drop, min_idx, max_idx);
 	}
-	const double r_star = *r_star_opt;
-	if (!std::isfinite(r_star)) {
+	const double min_radius = *min_radius_opt;
+	if (!std::isfinite(min_radius)) {
 		return std::nullopt;
 	}
 
-	int j_min = lower_bound_index(drop_axis, r_star * (1.0 - GEOM_TOL));
-	if (j_min < num_drop && drop_axis[j_min] == 0.0) {
+	int drop_idx = lower_bound_index(drop_axis, min_radius * (1.0 - GEOM_TOL));
+	if (drop_idx < num_drop && drop_axis[drop_idx] == 0.0) {
+		// Verify exact boundary membership when the snapped threshold hits 0.0.
 		radii_buf[drop_col] = 0.0;
 		if (!is_born_unchecked(dim, id, verts, radii_buf)) {
-			j_min = upper_bound_index(drop_axis, 0.0);
+			drop_idx = upper_bound_index(drop_axis, 0.0);
 		}
 	}
-	if (j_min <= max_idx) {
-		return j_min;
+	if (drop_idx <= max_idx) {
+		return drop_idx;
 	}
 	return std::nullopt;
 }
@@ -800,54 +915,61 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 	const std::vector<Eigen::VectorXd>& axes
 ) const -> std::vector<GridTuple> {
 	std::array<Colour, MAX_NUM_COLOURS> other_cols_buf{};
-	std::array<int, MAX_NUM_COLOURS>    other_lens{};
+	std::array<int, MAX_NUM_COLOURS>    other_axis_lens{};
 	uint8_t                             num_other = 0;
 	for (const Colour col: present) {
 		if (col != drop_col) {
-			other_cols_buf[num_other] = col;
-			other_lens[num_other]     = static_cast<int>(axes[col].size());
-			if (other_lens[num_other] == 0) {
+			other_cols_buf[num_other]  = col;
+			other_axis_lens[num_other] = static_cast<int>(axes[col].size());
+			if (other_axis_lens[num_other] == 0) {
 				return {};
 			}
 			++num_other;
 		}
 	}
 	const std::span<const Colour> other_cols(other_cols_buf.data(), num_other);
+	const std::span<const int>    other_lens(other_axis_lens.data(), num_other);
 	const auto&                   drop_axis = axes[drop_col];
 	const int                     num_drop  = static_cast<int>(drop_axis.size());
 	if (num_drop == 0 || num_other == 0) {
 		return {};
 	}
 
-	const auto t_diag_opt = diagonal_birth_time(dim, id);
+	const auto diagonal_birth = diagonal_birth_time(dim, id);
 	const int  j_below_end =
-		t_diag_opt.has_value()
-	        ? lower_bound_index(drop_axis, (*t_diag_opt) / (1.0 + DIAG_PRUNE_TOL))
+		diagonal_birth.has_value()
+	        ? lower_bound_index(drop_axis, (*diagonal_birth) / (1.0 + DIAG_PRUNE_TOL))
 	        : 0;
 	const int j_above_start =
-		t_diag_opt.has_value()
-	        ? lower_bound_index(drop_axis, (*t_diag_opt) * (1.0 + DIAG_PRUNE_TOL))
+		diagonal_birth.has_value()
+	        ? lower_bound_index(drop_axis, (*diagonal_birth) * (1.0 + DIAG_PRUNE_TOL))
 	        : num_drop;
 
 	Eigen::VectorXd                     radii_buf = Eigen::VectorXd::Zero(num_parameters_);
 	std::array<double, MAX_NUM_COLOURS> other_radii{};
 	std::vector<GridTuple>              candidates;
-	std::vector<GridTuple>              zero_frontier;
+	// Tracks outer tuples that already achieved drop_idx == 0; any later tuple
+	// coordinatewise >= an entry in `zero_frontier` is strictly dominated and
+	// can be skipped immediately without calling `min_radius_for_colour`.
+	std::vector<GridTuple> zero_frontier;
 
 	GridTuple other_idx;
 	other_idx.size = num_other;
-	int j_ub       = num_drop;
+	// Running strict upper bound along the innermost outer axis: as the last
+	// outer coordinate increases, the minimal `drop_idx` can only decrease, so
+	// only values strictly below `j_ub` can produce non-dominated corners.
+	int j_ub = num_drop;
 
 	while (true) {
 		if (other_idx.coords[num_other - 1] == 0) {
 			j_ub = num_drop;
 		}
 
-		bool skip_row = (j_ub == 0);
-		if (!skip_row && !dominated_by_frontier(other_idx, zero_frontier)) {
+		const bool skip_innermost_row = (j_ub == 0);
+		if (!skip_innermost_row && !dominated_by_frontier(other_idx, zero_frontier)) {
 			bool   has_negative = false;
-			double max_other    = -std::numeric_limits<double>::infinity();
-			double min_other    = std::numeric_limits<double>::infinity();
+			double max_other_r  = -std::numeric_limits<double>::infinity();
+			double min_other_r  = std::numeric_limits<double>::infinity();
 			for (uint8_t pos = 0; pos < num_other; ++pos) {
 				const Colour col = other_cols[pos];
 				const double val = axes[col][other_idx.coords[pos]];
@@ -857,26 +979,27 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 				}
 				other_radii[col] = val;
 				radii_buf[col]   = val;
-				max_other        = std::max(max_other, val);
-				min_other        = std::min(min_other, val);
+				max_other_r      = std::max(max_other_r, val);
+				min_other_r      = std::min(min_other_r, val);
 			}
 			if (!has_negative) {
 				const int max_useful_j = (j_ub < num_drop) ? (j_ub - 1) : (num_drop - 1);
 				bool      pruned_diag  = false;
 				int       lo_bound     = 0;
 				int       hi_bound     = max_useful_j;
-				if (t_diag_opt.has_value()) {
-					const double t_diag = *t_diag_opt;
-					// Every reachable point (other_vals, drop_axis[j]) with j <= max_useful_j lies
-					// strictly inside the empty downward box (-inf, t*)^s.
-					if (std::max(max_other, drop_axis[max_useful_j]) * (1.0 + DIAG_PRUNE_TOL) <
+				if (diagonal_birth.has_value()) {
+					const double t_diag = *diagonal_birth;
+					// If every remaining reachable point (other_radii, drop_axis[j])
+					// with j <= max_useful_j lies strictly inside (-inf, t*)^s,
+					// this tuple cannot produce a born corner.
+					if (std::max(max_other_r, drop_axis[max_useful_j]) * (1.0 + DIAG_PRUNE_TOL) <
 					    t_diag) {
 						pruned_diag = true;
 					} else {
-						if (max_other * (1.0 + DIAG_PRUNE_TOL) < t_diag) {
+						if (max_other_r * (1.0 + DIAG_PRUNE_TOL) < t_diag) {
 							lo_bound = j_below_end;
 						}
-						if (min_other >= t_diag * (1.0 + DIAG_PRUNE_TOL) &&
+						if (min_other_r >= t_diag * (1.0 + DIAG_PRUNE_TOL) &&
 						    j_above_start < hi_bound) {
 							hi_bound = j_above_start;
 						}
@@ -912,22 +1035,14 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 			}
 		}
 
-		// Advance lexicographic odometer; if j_ub == 0, jump directly past the innermost row.
-		int carry_pos =
-			skip_row ? static_cast<int>(num_other) - 2 : static_cast<int>(num_other) - 1;
-		if (skip_row) {
+		// When j_ub == 0, every remaining entry along the innermost axis is
+		// dominated, so jump directly past that entire innermost row.
+		const int carry_start =
+			skip_innermost_row ? static_cast<int>(num_other) - 2 : static_cast<int>(num_other) - 1;
+		if (skip_innermost_row) {
 			other_idx.coords[num_other - 1] = 0;
 		}
-		while (carry_pos >= 0) {
-			++other_idx.coords[static_cast<size_t>(carry_pos)];
-			if (other_idx.coords[static_cast<size_t>(carry_pos)] <
-			    other_lens[static_cast<size_t>(carry_pos)]) {
-				break;
-			}
-			other_idx.coords[static_cast<size_t>(carry_pos)] = 0;
-			--carry_pos;
-		}
-		if (carry_pos < 0) {
+		if (!advance_odometer(other_idx, other_lens, carry_start)) {
 			break;
 		}
 	}
@@ -941,43 +1056,31 @@ auto ChromaticMultifiltrationBase::minimal_grid_indices_nd(
 	const std::span<const Colour>       present,
 	const std::vector<Eigen::VectorXd>& axes
 ) const -> std::vector<GridTuple> {
-	const auto                       num_pres = static_cast<uint8_t>(present.size());
-	std::array<int, MAX_NUM_COLOURS> lens{};
-	for (uint8_t pos = 0; pos < num_pres; ++pos) {
-		lens[pos] = static_cast<int>(axes[present[pos]].size());
-		if (lens[pos] == 0) {
+	const auto                       num_present = static_cast<uint8_t>(present.size());
+	std::array<int, MAX_NUM_COLOURS> axis_lens_buf{};
+	for (uint8_t pos = 0; pos < num_present; ++pos) {
+		axis_lens_buf[pos] = static_cast<int>(axes[present[pos]].size());
+		if (axis_lens_buf[pos] == 0) {
 			return {};
 		}
 	}
+	const std::span<const int> axis_lens(axis_lens_buf.data(), num_present);
 
 	Eigen::VectorXd        radii_buf = Eigen::VectorXd::Zero(num_parameters_);
 	std::vector<GridTuple> born_indices;
 	GridTuple              sub_idx;
-	sub_idx.size = num_pres;
+	sub_idx.size = num_present;
 
-	while (true) {
-		for (uint8_t pos = 0; pos < num_pres; ++pos) {
+	do {
+		for (uint8_t pos = 0; pos < num_present; ++pos) {
 			const Colour col = present[pos];
 			radii_buf[col]   = axes[col][sub_idx.coords[pos]];
 		}
 		if (is_born_unchecked(dim, id, verts, radii_buf)) {
 			born_indices.push_back(sub_idx);
 		}
+	} while (advance_odometer(sub_idx, axis_lens, static_cast<int>(num_present) - 1));
 
-		int carry_pos = static_cast<int>(num_pres) - 1;
-		while (carry_pos >= 0) {
-			++sub_idx.coords[static_cast<size_t>(carry_pos)];
-			if (sub_idx.coords[static_cast<size_t>(carry_pos)] <
-			    lens[static_cast<size_t>(carry_pos)]) {
-				break;
-			}
-			sub_idx.coords[static_cast<size_t>(carry_pos)] = 0;
-			--carry_pos;
-		}
-		if (carry_pos < 0) {
-			break;
-		}
-	}
 	return embed_indices(present, pareto_minimal(std::move(born_indices)));
 }
 
@@ -988,17 +1091,13 @@ auto ChromaticMultifiltrationBase::grid_corners_mono(
 	const Colour                             col,
 	const Eigen::Ref<const Eigen::VectorXd>& axis
 ) const -> std::vector<GridTuple> {
-	std::optional<double> mono_threshold;
-	if (dim == 0) {
-		mono_threshold = 0.0;
-	} else {
-		mono_threshold = get_mono_radius(dim, id, verts);
-	}
+	const std::optional<double> mono_threshold =
+		(dim == 0) ? std::optional<double>{0.0} : get_mono_radius(dim, id, verts);
 
-	std::optional<int> idx_found;
+	std::optional<int> birth_idx;
 	if (!mono_threshold.has_value()) {
 		Eigen::VectorXd radii_buf = Eigen::VectorXd::Zero(num_parameters_);
-		idx_found                 = first_true_left(
+		birth_idx                 = first_true_left(
 			[&](const int idx) {
 				radii_buf[col] = axis[idx];
 				return is_born_unchecked(dim, id, verts, radii_buf);
@@ -1007,18 +1106,18 @@ auto ChromaticMultifiltrationBase::grid_corners_mono(
 			static_cast<int>(axis.size()) - 1
 		);
 	} else {
-		const int idx_c = lower_bound_index(axis, (*mono_threshold) * (1.0 - GEOM_TOL));
-		if (idx_c < axis.size()) {
-			idx_found = idx_c;
+		const int snapped = lower_bound_index(axis, (*mono_threshold) * (1.0 - GEOM_TOL));
+		if (snapped < axis.size()) {
+			birth_idx = snapped;
 		}
 	}
 
-	if (!idx_found.has_value()) {
+	if (!birth_idx.has_value()) {
 		return {};
 	}
 	GridTuple corner;
 	corner.size        = num_parameters_;
-	corner.coords[col] = *idx_found;
+	corner.coords[col] = *birth_idx;
 	return {corner};
 }
 
@@ -1031,14 +1130,14 @@ auto ChromaticMultifiltrationBase::grid_corners_simplex(
 	std::array<Colour, MAX_NUM_COLOURS> present_buf{};
 	const auto                          present = present_colours(dim, id, present_buf);
 
-	// Downward-box pruning: if every present axis ends strictly below the 1-parameter diagonal
-	// birth time t*(sigma), sigma cannot be born anywhere on the grid.
-	if (const auto t_diag_opt = diagonal_birth_time(dim, id); t_diag_opt.has_value()) {
-		double max_grid_r = -std::numeric_limits<double>::infinity();
+	// Downward-box pruning: if every present grid axis ends strictly below
+	// t*(sigma), the entire grid lies inside (-inf, t*)^s and sigma is never born.
+	if (const auto diagonal_birth = diagonal_birth_time(dim, id); diagonal_birth.has_value()) {
+		double max_grid_radius = -std::numeric_limits<double>::infinity();
 		for (const Colour col: present) {
-			max_grid_r = std::max(max_grid_r, axes[col][axes[col].size() - 1]);
+			max_grid_radius = std::max(max_grid_radius, axes[col][axes[col].size() - 1]);
 		}
-		if (max_grid_r * (1.0 + DIAG_PRUNE_TOL) < *t_diag_opt) {
+		if (max_grid_radius * (1.0 + DIAG_PRUNE_TOL) < *diagonal_birth) {
 			return {};
 		}
 	}
@@ -1069,32 +1168,32 @@ auto ChromaticMultifiltrationBase::helly_grid_corners(
 ) const -> std::vector<GridTuple> {
 	std::array<const std::vector<GridTuple>*, SIMPLEX_STACK_CAP> facet_stack{};
 	std::vector<const std::vector<GridTuple>*>                   facet_heap;
-	size_t                                                       n_facets = 0;
-	bool                                                         empty    = false;
+	size_t                                                       num_facets = 0;
+	bool                                                         has_empty  = false;
 
-	base_complex_.for_each_facet(dim, id, [&](const Index fid) {
-		const auto& fc = prev_corners[fid];
-		if (fc.empty()) {
-			empty = true;
+	base_complex_.for_each_facet(dim, id, [&](const Index facet_id) {
+		const auto& facet_corner_list = prev_corners[facet_id];
+		if (facet_corner_list.empty()) {
+			has_empty = true;
 			return;
 		}
-		if (n_facets < SIMPLEX_STACK_CAP) {
-			facet_stack[n_facets++] = &fc;
+		if (num_facets < SIMPLEX_STACK_CAP) {
+			facet_stack[num_facets++] = &facet_corner_list;
 		} else {
 			if (facet_heap.empty()) {
 				facet_heap.assign(facet_stack.begin(), facet_stack.end());
 			}
-			facet_heap.push_back(&fc);
-			++n_facets;
+			facet_heap.push_back(&facet_corner_list);
+			++num_facets;
 		}
 	});
-	if (empty || n_facets == 0) {
+	if (has_empty || num_facets == 0) {
 		return {};
 	}
 
 	const std::span<const std::vector<GridTuple>* const> facet_span =
 		facet_heap.empty()
-	        ? std::span<const std::vector<GridTuple>* const>{facet_stack.data(), n_facets}
+	        ? std::span<const std::vector<GridTuple>* const>{facet_stack.data(), num_facets}
 	        : std::span<const std::vector<GridTuple>* const>{facet_heap};
 	if (num_parameters_ == 2) {
 		return intersect_staircases_2d(
@@ -1117,16 +1216,19 @@ auto ChromaticMultifiltrationBase::to_multicritical_grid_indices(
 		static_cast<size_t>(max_dim) + 1
 	);
 
+	// Sweep bottom-up across dimensions so simplices above `facet_dim` can
+	// compute their upper sets by intersecting their already-computed facet
+	// upper sets with zero geometric solver calls.
 	for (Index dim = 0; dim <= max_dim; ++dim) {
-		const Index count = base_complex_.size_in_dimension(dim);
-		auto&       cur   = corners_by_dim[static_cast<size_t>(dim)];
-		cur.resize(count);
+		const Index num_simplices = base_complex_.size_in_dimension(dim);
+		auto&       cur_corners   = corners_by_dim[static_cast<size_t>(dim)];
+		cur_corners.resize(num_simplices);
 
-		for (Index id = 0; id < count; ++id) {
+		for (Index id = 0; id < num_simplices; ++id) {
 			if (dim > facet_dim) {
-				cur[id] = helly_grid_corners(dim, id, corners_by_dim[dim - 1], axes);
+				cur_corners[id] = helly_grid_corners(dim, id, corners_by_dim[dim - 1], axes);
 			} else {
-				cur[id] = grid_corners_simplex(dim, id, verts_of(dim, id), axes);
+				cur_corners[id] = grid_corners_simplex(dim, id, verts_of(dim, id), axes);
 			}
 		}
 	}

@@ -5,6 +5,7 @@
 #include <chalc/multifiltration/delaunay_rips.h>
 #include <chalc/multifiltration/grid.h>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -20,33 +21,53 @@ using chalc::Index;
 using chalc::multifiltration::ChromaticMultifiltrationBase;
 using chalc::multifiltration::GridTuple;
 
+// Convert a Python sequence of integer vertex labels into a contiguous int64
+// vector so downstream C++ code can release the GIL before validating/resolving.
+[[nodiscard]]
 auto sequence_to_int64(const py::sequence& seq) -> std::vector<int64_t> {
-	const size_t         n = seq.size();
-	std::vector<int64_t> out;
-	out.reserve(n);
+	const size_t         num_items = seq.size();
+	std::vector<int64_t> result;
+	result.reserve(num_items);
 	for (const py::handle item: seq) {
-		out.push_back(py::cast<int64_t>(item));
+		result.push_back(py::cast<int64_t>(item));
 	}
-	return out;
+	return result;
 }
 
+// Validate a raw Python integer colour index and convert it to `chalc::Colour`.
+[[nodiscard]]
+auto validate_colour_index(const int raw_colour, const char* arg_name) -> Colour {
+	if (raw_colour < 0 || raw_colour >= chalc::MAX_NUM_COLOURS) {
+		throw std::invalid_argument(std::string("Invalid colour index for `") + arg_name + "`.");
+	}
+	return static_cast<Colour>(raw_colour);
+}
+
+// Convert a stack-allocated `GridTuple` of integer grid indices into a Python
+// tuple of `int`.
+[[nodiscard]]
 auto grid_tuple_to_py_int(const GridTuple& corner) -> py::tuple {
-	py::tuple tup(corner.size);
-	for (uint8_t k = 0; k < corner.size; ++k) {
-		tup[k] = py::int_(corner.coords[k]);
+	py::tuple tuple(corner.size);
+	for (uint8_t pos = 0; pos < corner.size; ++pos) {
+		tuple[pos] = py::int_(corner.coords[pos]);
 	}
-	return tup;
+	return tuple;
 }
 
+// Convert a `GridTuple` of grid indices into a Python tuple of floating-point
+// parameter coordinates by looking up each index on its corresponding axis.
+[[nodiscard]]
 auto grid_tuple_to_py_float(const GridTuple& corner, const std::vector<Eigen::VectorXd>& axes)
 	-> py::tuple {
-	py::tuple tup(corner.size);
-	for (uint8_t k = 0; k < corner.size; ++k) {
-		tup[k] = py::float_(axes[k][corner.coords[k]]);
+	py::tuple tuple(corner.size);
+	for (uint8_t pos = 0; pos < corner.size; ++pos) {
+		tuple[pos] = py::float_(axes[pos][corner.coords[pos]]);
 	}
-	return tup;
+	return tuple;
 }
 
+// Convert a vector of `GridTuple` corners into a Python list of int tuples.
+[[nodiscard]]
 auto grid_tuples_to_py_list(const std::vector<GridTuple>& corners) -> py::list {
 	py::list out(corners.size());
 	for (size_t i = 0; i < corners.size(); ++i) {
@@ -55,28 +76,62 @@ auto grid_tuples_to_py_list(const std::vector<GridTuple>& corners) -> py::list {
 	return out;
 }
 
+// Convert a Python sequence of integer grid indices into a `GridTuple`.
+[[nodiscard]]
 auto py_tuple_to_grid_tuple(const py::sequence& seq) -> GridTuple {
-	const size_t n = seq.size();
-	if (n > chalc::MAX_NUM_COLOURS) {
+	const size_t len = seq.size();
+	if (len > chalc::MAX_NUM_COLOURS) {
 		throw std::invalid_argument("Grid tuple length exceeds MAX_NUM_COLOURS.");
 	}
-	GridTuple out;
-	out.size = static_cast<uint8_t>(n);
-	for (size_t k = 0; k < n; ++k) {
-		out.coords[k] = py::cast<int>(seq[k]);
+	GridTuple tuple;
+	tuple.size = static_cast<uint8_t>(len);
+	for (size_t pos = 0; pos < len; ++pos) {
+		tuple.coords[pos] = py::cast<int>(seq[pos]);
 	}
-	return out;
+	return tuple;
 }
 
+// Convert a Python sequence of grid index tuples into a vector of `GridTuple`.
+[[nodiscard]]
 auto py_list_to_grid_tuples(const py::sequence& seq) -> std::vector<GridTuple> {
-	std::vector<GridTuple> out;
-	out.reserve(seq.size());
+	std::vector<GridTuple> tuples;
+	tuples.reserve(seq.size());
 	for (const py::handle item: seq) {
-		out.push_back(py_tuple_to_grid_tuple(py::reinterpret_borrow<py::sequence>(item)));
+		tuples.push_back(py_tuple_to_grid_tuple(py::reinterpret_borrow<py::sequence>(item)));
 	}
-	return out;
+	return tuples;
 }
 
+// Convert a Python sequence of facet corner lists into nested C++ vectors.
+[[nodiscard]]
+auto py_facets_to_grid_tuples(const py::sequence& facet_corners)
+	-> std::vector<std::vector<GridTuple>> {
+	std::vector<std::vector<GridTuple>> facets;
+	facets.reserve(facet_corners.size());
+	for (const py::handle item: facet_corners) {
+		facets.push_back(py_list_to_grid_tuples(py::reinterpret_borrow<py::sequence>(item)));
+	}
+	return facets;
+}
+
+// Generic constructor helper for concrete multifiltration engines: copies the
+// contiguous `uint8` colour array before releasing the GIL for C++ construction.
+template <typename EngineT>
+[[nodiscard]]
+auto make_engine_from_py(
+	const Eigen::MatrixXd&                          points,
+	const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr
+) -> std::unique_ptr<EngineT> {
+	std::vector<Colour>    colours(colours_arr.data(), colours_arr.data() + colours_arr.size());
+	py::gil_scoped_release release;
+	return std::make_unique<EngineT>(points, std::move(colours));
+}
+
+// Execute `engine.to_multicritical_grid_indices(axes)` with the GIL released
+// and pack the resulting Pareto-minimal corners into a Python dict mapping
+// sorted simplex vertex tuples to lists of grid index or coordinate tuples in
+// canonical lexicographic order per dimension.
+[[nodiscard]]
 auto engine_to_multicritical_grid_py(
 	const ChromaticMultifiltrationBase& engine,
 	const std::vector<Eigen::VectorXd>& axes,
@@ -99,40 +154,43 @@ auto engine_to_multicritical_grid_py(
 			}
 
 			const auto verts = engine.verts_of(dim, id);
-			py::tuple  key(verts.size());
-			for (size_t k = 0; k < verts.size(); ++k) {
-				key[k] = py::int_(verts[k]);
+			py::tuple  simplex_key(verts.size());
+			for (size_t pos = 0; pos < verts.size(); ++pos) {
+				simplex_key[pos] = py::int_(verts[pos]);
 			}
 
-			py::list val(corners.size());
+			py::list corner_list(corners.size());
 			if (as_indices) {
 				for (size_t i = 0; i < corners.size(); ++i) {
-					val[i] = grid_tuple_to_py_int(corners[i]);
+					corner_list[i] = grid_tuple_to_py_int(corners[i]);
 				}
 			} else {
 				for (size_t i = 0; i < corners.size(); ++i) {
-					val[i] = grid_tuple_to_py_float(corners[i], axes);
+					corner_list[i] = grid_tuple_to_py_float(corners[i], axes);
 				}
 			}
-			result[key] = std::move(val);
+			result[simplex_key] = std::move(corner_list);
 		}
 	}
 	return result;
 }
 
+// Export all simplices of `engine.base_complex()` grouped by dimension as a
+// Python list of lists of sorted integer vertex tuples in canonical order.
+[[nodiscard]]
 auto engine_simplices_by_dim_py(const ChromaticMultifiltrationBase& engine) -> py::list {
 	const Index max_dim = engine.dimension();
 	py::list    by_dim(static_cast<size_t>(max_dim) + 1);
 	for (Index dim = 0; dim <= max_dim; ++dim) {
-		const auto ordered = engine.ordered_ids_in_dim(dim);
-		py::list   dim_list(ordered.size());
-		for (size_t pos = 0; pos < ordered.size(); ++pos) {
-			const auto verts = engine.verts_of(dim, ordered[pos]);
-			py::tuple  tup(verts.size());
+		const auto ordered_ids = engine.ordered_ids_in_dim(dim);
+		py::list   dim_list(ordered_ids.size());
+		for (size_t pos = 0; pos < ordered_ids.size(); ++pos) {
+			const auto verts = engine.verts_of(dim, ordered_ids[pos]);
+			py::tuple  simplex_tuple(verts.size());
 			for (size_t k = 0; k < verts.size(); ++k) {
-				tup[k] = py::int_(verts[k]);
+				simplex_tuple[k] = py::int_(verts[k]);
 			}
-			dim_list[pos] = std::move(tup);
+			dim_list[pos] = std::move(simplex_tuple);
 		}
 		by_dim[dim] = std::move(dim_list);
 	}
@@ -142,7 +200,8 @@ auto engine_simplices_by_dim_py(const ChromaticMultifiltrationBase& engine) -> p
 }  // namespace
 
 PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
-	// Ensure chalc::Filtration is registered in pybind11's global type map.
+	// Ensure `chalc::Filtration` is registered in pybind11's global type map
+	// before exposing methods returning `Filtration` objects.
 	py::module_::import("chalc.filtration");
 
 	using chalc::multifiltration::AlphaEngine;
@@ -167,12 +226,12 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	using chalc::multifiltration::solve_affine_subspace;
 	using chalc::multifiltration::solve_ball_feasibility_nd;
 
-	m.doc() = "C++ core kernels and engines for chalc.multifiltration.";
+	m.doc() = "C++ core geometry kernels and engines for chalc.multifiltration.";
 
-	auto make_linear = [](const std::optional<Eigen::MatrixXd>& eq_a,
-	                      const std::optional<Eigen::VectorXd>& eq_b,
-	                      const std::optional<Eigen::MatrixXd>& ineq_a,
-	                      const std::optional<Eigen::VectorXd>& ineq_b) -> LinearConstraints {
+	auto make_linear_view = [](const std::optional<Eigen::MatrixXd>& eq_a,
+	                           const std::optional<Eigen::VectorXd>& eq_b,
+	                           const std::optional<Eigen::MatrixXd>& ineq_a,
+	                           const std::optional<Eigen::VectorXd>& ineq_b) -> LinearConstraints {
 		return LinearConstraints{
 			.eq_a   = eq_a.has_value() ? &(*eq_a) : nullptr,
 			.eq_b   = eq_b.has_value() ? &(*eq_b) : nullptr,
@@ -181,7 +240,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		};
 	};
 
-	// --- Stage 1: NLopt SLSQP feasibility & Euclidean projection solver ---
+	// --- Convex ball-and-polyhedron feasibility and Euclidean projection kernels ---
 	m.def(
 		 "pairwise_disks_compatible",
 		 [](const Eigen::MatrixXd& centers, const Eigen::VectorXd& radii) -> bool {
@@ -193,7 +252,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	)
 		.def(
 			"problem_scale",
-			[make_linear](
+			[make_linear_view](
 				const Eigen::MatrixXd&                centers,
 				const Eigen::VectorXd&                radii,
 				const std::optional<Eigen::MatrixXd>& eq_a,
@@ -202,11 +261,11 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 				const std::optional<Eigen::VectorXd>& ineq_b,
 				const std::optional<Eigen::VectorXd>& extra_pt
 			) -> double {
-				const LinearConstraints lin = make_linear(eq_a, eq_b, ineq_a, ineq_b);
+				const LinearConstraints linear = make_linear_view(eq_a, eq_b, ineq_a, ineq_b);
 				return problem_scale(
 					centers,
 					radii,
-					lin,
+					linear,
 					extra_pt.has_value() ? &(*extra_pt) : nullptr
 				);
 			},
@@ -222,7 +281,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		)
 		.def(
 			"is_feasible_point",
-			[make_linear](
+			[make_linear_view](
 				const Eigen::VectorXd&                point,
 				const Eigen::MatrixXd&                centers,
 				const Eigen::VectorXd&                radii,
@@ -232,8 +291,8 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 				const std::optional<Eigen::VectorXd>& ineq_b,
 				const double                          tol
 			) -> bool {
-				const LinearConstraints lin = make_linear(eq_a, eq_b, ineq_a, ineq_b);
-				return is_feasible_point(point, centers, radii, lin, tol);
+				const LinearConstraints linear = make_linear_view(eq_a, eq_b, ineq_a, ineq_b);
+				return is_feasible_point(point, centers, radii, linear, tol);
 			},
 			py::arg("point"),
 			py::arg("centers"),
@@ -248,7 +307,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		)
 		.def(
 			"find_feasible_point_nd",
-			[make_linear](
+			[make_linear_view](
 				const Eigen::MatrixXd&                centers,
 				const Eigen::VectorXd&                radii,
 				const std::optional<Eigen::MatrixXd>& eq_a,
@@ -256,8 +315,8 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 				const std::optional<Eigen::MatrixXd>& ineq_a,
 				const std::optional<Eigen::VectorXd>& ineq_b
 			) -> std::optional<Eigen::VectorXd> {
-				const LinearConstraints lin = make_linear(eq_a, eq_b, ineq_a, ineq_b);
-				return find_feasible_point_nd(centers, radii, lin);
+				const LinearConstraints linear = make_linear_view(eq_a, eq_b, ineq_a, ineq_b);
+				return find_feasible_point_nd(centers, radii, linear);
 			},
 			py::arg("centers"),
 			py::arg("radii"),
@@ -270,7 +329,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		)
 		.def(
 			"solve_ball_feasibility_nd",
-			[make_linear](
+			[make_linear_view](
 				const Eigen::MatrixXd&                centers,
 				const Eigen::VectorXd&                radii,
 				const std::optional<Eigen::MatrixXd>& eq_a,
@@ -278,8 +337,8 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 				const std::optional<Eigen::MatrixXd>& ineq_a,
 				const std::optional<Eigen::VectorXd>& ineq_b
 			) -> bool {
-				const LinearConstraints lin = make_linear(eq_a, eq_b, ineq_a, ineq_b);
-				return solve_ball_feasibility_nd(centers, radii, lin);
+				const LinearConstraints linear = make_linear_view(eq_a, eq_b, ineq_a, ineq_b);
+				return solve_ball_feasibility_nd(centers, radii, linear);
 			},
 			py::arg("centers"),
 			py::arg("radii"),
@@ -292,7 +351,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		)
 		.def(
 			"project_onto_ball_poly_nd_with_point",
-			[make_linear](
+			[make_linear_view](
 				const Eigen::VectorXd&                target,
 				const Eigen::MatrixXd&                centers,
 				const Eigen::VectorXd&                radii,
@@ -302,12 +361,12 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 				const std::optional<Eigen::VectorXd>& ineq_b,
 				const std::optional<Eigen::VectorXd>& x0_hint
 			) -> std::pair<double, std::optional<Eigen::VectorXd>> {
-				const LinearConstraints lin = make_linear(eq_a, eq_b, ineq_a, ineq_b);
+				const LinearConstraints linear = make_linear_view(eq_a, eq_b, ineq_a, ineq_b);
 				return project_onto_ball_poly_nd_with_point(
 					target,
 					centers,
 					radii,
-					lin,
+					linear,
 					x0_hint.has_value() ? &(*x0_hint) : nullptr
 				);
 			},
@@ -324,7 +383,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		)
 		.def(
 			"project_onto_ball_poly_nd",
-			[make_linear](
+			[make_linear_view](
 				const Eigen::VectorXd&                target,
 				const Eigen::MatrixXd&                centers,
 				const Eigen::VectorXd&                radii,
@@ -333,8 +392,8 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 				const std::optional<Eigen::MatrixXd>& ineq_a,
 				const std::optional<Eigen::VectorXd>& ineq_b
 			) -> double {
-				const LinearConstraints lin = make_linear(eq_a, eq_b, ineq_a, ineq_b);
-				return project_onto_ball_poly_nd(target, centers, radii, lin);
+				const LinearConstraints linear = make_linear_view(eq_a, eq_b, ineq_a, ineq_b);
+				return project_onto_ball_poly_nd(target, centers, radii, linear);
 			},
 			py::arg("target"),
 			py::arg("centers"),
@@ -346,41 +405,37 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			py::arg("ineq_b") = std::nullopt,
 			py::call_guard<py::gil_scoped_release>()
 		)
-		// --- Stage 2: Grid primitives & closed-form DelCech helpers ---
+		// --- Grid discretization primitives ---
 		.def(
 			"pareto_minimal",
 			[](const py::iterable& points) -> py::list {
-				std::vector<GridTuple> pts;
+				std::vector<GridTuple> tuples;
 				for (const py::handle item: points) {
-					pts.push_back(
+					tuples.push_back(
 						py_tuple_to_grid_tuple(py::reinterpret_borrow<py::sequence>(item))
 					);
 				}
-				std::vector<GridTuple> res;
+				std::vector<GridTuple> result;
 				{
 					py::gil_scoped_release release;
-					res = pareto_minimal(std::move(pts));
+					result = pareto_minimal(std::move(tuples));
 				}
-				return grid_tuples_to_py_list(res);
+				return grid_tuples_to_py_list(result);
 			},
 			py::arg("points")
 		)
 		.def(
 			"intersect_staircases_2d",
-			[](const py::sequence& facet_corners, const int num_0, const int num_1) -> py::list {
-				std::vector<std::vector<GridTuple>> facets;
-				facets.reserve(facet_corners.size());
-				for (const py::handle item: facet_corners) {
-					facets.push_back(
-						py_list_to_grid_tuples(py::reinterpret_borrow<py::sequence>(item))
-					);
-				}
-				std::vector<GridTuple> res;
+			[](const py::sequence& facet_corners,
+			   const int           num_axis_0,
+			   const int           num_axis_1) -> py::list {
+				auto                   facets = py_facets_to_grid_tuples(facet_corners);
+				std::vector<GridTuple> result;
 				{
 					py::gil_scoped_release release;
-					res = intersect_staircases_2d(facets, num_0, num_1);
+					result = intersect_staircases_2d(facets, num_axis_0, num_axis_1);
 				}
-				return grid_tuples_to_py_list(res);
+				return grid_tuples_to_py_list(result);
 			},
 			py::arg("facet_corners"),
 			py::arg("num_axis_0"),
@@ -389,19 +444,13 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		.def(
 			"intersect_upper_sets_nd",
 			[](const py::sequence& facet_corners) -> py::list {
-				std::vector<std::vector<GridTuple>> facets;
-				facets.reserve(facet_corners.size());
-				for (const py::handle item: facet_corners) {
-					facets.push_back(
-						py_list_to_grid_tuples(py::reinterpret_borrow<py::sequence>(item))
-					);
-				}
-				std::vector<GridTuple> res;
+				auto                   facets = py_facets_to_grid_tuples(facet_corners);
+				std::vector<GridTuple> result;
 				{
 					py::gil_scoped_release release;
-					res = intersect_upper_sets_nd(facets);
+					result = intersect_upper_sets_nd(facets);
 				}
-				return grid_tuples_to_py_list(res);
+				return grid_tuples_to_py_list(result);
 			},
 			py::arg("facet_corners")
 		)
@@ -413,10 +462,10 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			   const double           r1_at_zero_r0,
 			   const double           r0_at_zero_r1,
 			   const bool             swapped) -> py::list {
-				std::vector<GridTuple> res;
+				std::vector<GridTuple> result;
 				{
 					py::gil_scoped_release release;
-					res = corners_from_curve_2d(
+					result = corners_from_curve_2d(
 						axis_0,
 						axis_1,
 						r1_threshold,
@@ -425,7 +474,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 						swapped
 					);
 				}
-				return grid_tuples_to_py_list(res);
+				return grid_tuples_to_py_list(result);
 			},
 			py::arg("axis_0"),
 			py::arg("axis_1"),
@@ -435,6 +484,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			py::kw_only(),
 			py::arg("swapped") = false
 		)
+		// --- Closed-form Delaunay--Čech and Alpha geometry kernels ---
 		.def(
 			"disks_intersect_2d",
 			[](const Eigen::MatrixXd& centers, const Eigen::VectorXd& radii) -> bool {
@@ -484,7 +534,6 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			py::arg("target"),
 			py::call_guard<py::gil_scoped_release>()
 		)
-		// --- Stage 3: Alpha geometry helpers ---
 		.def(
 			"solve_affine_subspace",
 			[](const Eigen::MatrixXd& eq_a,
@@ -492,11 +541,15 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			   const int              ambient_dim,
 			   const double           local_scale)
 				-> std::optional<std::tuple<int, Eigen::VectorXd, std::optional<Eigen::MatrixXd>>> {
-				auto sol = solve_affine_subspace(eq_a, eq_b, ambient_dim, local_scale);
-				if (!sol.has_value()) {
+				auto solved = solve_affine_subspace(eq_a, eq_b, ambient_dim, local_scale);
+				if (!solved.has_value()) {
 					return std::nullopt;
 				}
-				return std::make_tuple(sol->rank, std::move(sol->y0), std::move(sol->q_basis));
+				return std::make_tuple(
+					solved->rank,
+					std::move(solved->y0),
+					std::move(solved->q_basis)
+				);
 			},
 			py::arg("eq_a"),
 			py::arg("eq_b"),
@@ -508,14 +561,14 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			"intersect_halfplanes_2d",
 			[](const Eigen::MatrixXd& normals, const Eigen::VectorXd& rhs)
 				-> std::optional<std::tuple<Eigen::MatrixXd, Eigen::VectorXd, Eigen::MatrixXd>> {
-				auto res = intersect_halfplanes_2d(normals, rhs);
-				if (!res.has_value()) {
+				auto polygon = intersect_halfplanes_2d(normals, rhs);
+				if (!polygon.has_value()) {
 					return std::nullopt;
 				}
 				return std::make_tuple(
-					std::move(res->normals),
-					std::move(res->rhs),
-					std::move(res->vertices)
+					std::move(polygon->normals),
+					std::move(polygon->rhs),
+					std::move(polygon->vertices)
 				);
 			},
 			py::arg("normals"),
@@ -523,7 +576,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			py::call_guard<py::gil_scoped_release>()
 		);
 
-	// --- Stage 2: C++ Multifiltration Engines ---
+	// --- C++ Multifiltration Engines ---
 	py::class_<ChromaticMultifiltrationBase>(m, "ChromaticMultifiltrationBase")
 		.def_property_readonly(
 			"base_complex",
@@ -583,15 +636,15 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			   const py::sequence&                 simplex,
 			   const std::vector<Eigen::VectorXd>& axes) -> std::optional<int> {
 				const auto            verts = sequence_to_int64(simplex);
-				std::optional<Colour> res;
+				std::optional<Colour> result;
 				{
 					py::gil_scoped_release release;
-					res = self.pick_drop_colour_for_verts(verts, axes);
+					result = self.pick_drop_colour_for_verts(verts, axes);
 				}
-				if (!res.has_value()) {
+				if (!result.has_value()) {
 					return std::nullopt;
 				}
-				return static_cast<int>(*res);
+				return static_cast<int>(*result);
 			},
 			py::arg("simplex"),
 			py::arg("axes")
@@ -602,20 +655,14 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			   const py::sequence&                 simplex,
 			   const int                           drop_col,
 			   const std::vector<Eigen::VectorXd>& axes) -> py::list {
-				if (drop_col < 0 || drop_col >= chalc::MAX_NUM_COLOURS) {
-					throw std::invalid_argument("Invalid drop_col.");
-				}
+				const Colour           col   = validate_colour_index(drop_col, "drop_col");
 				const auto             verts = sequence_to_int64(simplex);
-				std::vector<GridTuple> res;
+				std::vector<GridTuple> result;
 				{
 					py::gil_scoped_release release;
-					res = self.grid_corners_drop_axis_for_verts(
-						verts,
-						static_cast<Colour>(drop_col),
-						axes
-					);
+					result = self.grid_corners_drop_axis_for_verts(verts, col, axes);
 				}
-				return grid_tuples_to_py_list(res);
+				return grid_tuples_to_py_list(result);
 			},
 			py::arg("simplex"),
 			py::arg("drop_col"),
@@ -627,12 +674,12 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			   const py::sequence&                 simplex,
 			   const std::vector<Eigen::VectorXd>& axes) -> py::list {
 				const auto             verts = sequence_to_int64(simplex);
-				std::vector<GridTuple> res;
+				std::vector<GridTuple> result;
 				{
 					py::gil_scoped_release release;
-					res = self.minimal_grid_indices_nd_for_verts(verts, axes);
+					result = self.minimal_grid_indices_nd_for_verts(verts, axes);
 				}
-				return grid_tuples_to_py_list(res);
+				return grid_tuples_to_py_list(result);
 			},
 			py::arg("simplex"),
 			py::arg("axes")
@@ -645,23 +692,15 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			   const int                           col_1,
 			   const Eigen::VectorXd&              axis_0,
 			   const Eigen::VectorXd&              axis_1) -> py::list {
-				if (col_0 < 0 || col_0 >= chalc::MAX_NUM_COLOURS || col_1 < 0 ||
-				    col_1 >= chalc::MAX_NUM_COLOURS) {
-					throw std::invalid_argument("Invalid colour index.");
-				}
+				const Colour           c0    = validate_colour_index(col_0, "col_0");
+				const Colour           c1    = validate_colour_index(col_1, "col_1");
 				const auto             verts = sequence_to_int64(simplex);
-				std::vector<GridTuple> res;
+				std::vector<GridTuple> result;
 				{
 					py::gil_scoped_release release;
-					res = self.grid_corners_pair_for_verts(
-						verts,
-						static_cast<Colour>(col_0),
-						static_cast<Colour>(col_1),
-						axis_0,
-						axis_1
-					);
+					result = self.grid_corners_pair_for_verts(verts, c0, c1, axis_0, axis_1);
 				}
-				return grid_tuples_to_py_list(res);
+				return grid_tuples_to_py_list(result);
 			},
 			py::arg("simplex"),
 			py::arg("col_0"),
@@ -677,23 +716,16 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			   const int                           col_1,
 			   const Eigen::VectorXd&              axis_0,
 			   const Eigen::VectorXd&              axis_1) -> py::list {
-				if (col_0 < 0 || col_0 >= chalc::MAX_NUM_COLOURS || col_1 < 0 ||
-				    col_1 >= chalc::MAX_NUM_COLOURS) {
-					throw std::invalid_argument("Invalid colour index.");
-				}
+				const Colour           c0    = validate_colour_index(col_0, "col_0");
+				const Colour           c1    = validate_colour_index(col_1, "col_1");
 				const auto             verts = sequence_to_int64(simplex);
-				std::vector<GridTuple> res;
+				std::vector<GridTuple> result;
 				{
 					py::gil_scoped_release release;
-					res = self.grid_corners_pair_generic_for_verts(
-						verts,
-						static_cast<Colour>(col_0),
-						static_cast<Colour>(col_1),
-						axis_0,
-						axis_1
-					);
+					result =
+						self.grid_corners_pair_generic_for_verts(verts, c0, c1, axis_0, axis_1);
 				}
-				return grid_tuples_to_py_list(res);
+				return grid_tuples_to_py_list(result);
 			},
 			py::arg("simplex"),
 			py::arg("col_0"),
@@ -703,49 +735,13 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		);
 
 	py::class_<DelRipsEngine, ChromaticMultifiltrationBase>(m, "DelRipsEngine")
-		.def(
-			py::init([](const Eigen::MatrixXd&                          points,
-			            const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr) {
-				std::vector<Colour> colours(
-					colours_arr.data(),
-					colours_arr.data() + colours_arr.size()
-				);
-				py::gil_scoped_release release;
-				return std::make_unique<DelRipsEngine>(points, std::move(colours));
-			}),
-			py::arg("points"),
-			py::arg("colours")
-		);
+		.def(py::init(&make_engine_from_py<DelRipsEngine>), py::arg("points"), py::arg("colours"));
 
 	py::class_<DelCechEngine, ChromaticMultifiltrationBase>(m, "DelCechEngine")
-		.def(
-			py::init([](const Eigen::MatrixXd&                          points,
-			            const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr) {
-				std::vector<Colour> colours(
-					colours_arr.data(),
-					colours_arr.data() + colours_arr.size()
-				);
-				py::gil_scoped_release release;
-				return std::make_unique<DelCechEngine>(points, std::move(colours));
-			}),
-			py::arg("points"),
-			py::arg("colours")
-		);
+		.def(py::init(&make_engine_from_py<DelCechEngine>), py::arg("points"), py::arg("colours"));
 
 	py::class_<AlphaEngine, ChromaticMultifiltrationBase>(m, "AlphaEngine")
-		.def(
-			py::init([](const Eigen::MatrixXd&                          points,
-			            const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr) {
-				std::vector<Colour> colours(
-					colours_arr.data(),
-					colours_arr.data() + colours_arr.size()
-				);
-				py::gil_scoped_release release;
-				return std::make_unique<AlphaEngine>(points, std::move(colours));
-			}),
-			py::arg("points"),
-			py::arg("colours")
-		)
+		.def(py::init(&make_engine_from_py<AlphaEngine>), py::arg("points"), py::arg("colours"))
 		.def(
 			"poly_aff_dim",
 			[](const AlphaEngine& self, const py::sequence& simplex) -> int {

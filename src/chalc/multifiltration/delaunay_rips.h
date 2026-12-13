@@ -6,8 +6,16 @@
 namespace chalc::multifiltration {
 
 // C++ engine for the multiparameter chromatic Delaunay--Rips filtration.
-// Every simplex of dimension >= 2 is determined purely by its codimension-1 facets (flag property),
-// and ray births / 2-colour edge curves are computed in closed form with zero solver calls.
+//
+// A simplex sigma in Del(X, mu) is born in the interior regime (all present
+// colour radii strictly positive) iff every pair of vertices u, v in sigma has
+// overlapping balls:
+//     ||x_u - x_v||_2 <= (r_{mu(u)} + r_{mu(v)}) * (1 + GEOM_TOL).
+// Because this condition depends solely on the 1-skeleton (flag property),
+// `facet_determined_above_dim()` returns 1 so every simplex of dimension >= 2
+// is obtained during grid discretization, `filtration_at`, and `slice_along_ray`
+// directly from its codimension-1 facets, and every 1-simplex is solved in
+// closed form with zero nonlinear solver calls.
 class DelRipsEngine final : public ChromaticMultifiltrationBase {
   public:
 	DelRipsEngine(Eigen::MatrixXd points, std::vector<Colour> colours);
@@ -36,7 +44,7 @@ class DelRipsEngine final : public ChromaticMultifiltrationBase {
 			return 0.0;
 		}
 		if (dim == 1) {
-			return 0.5 * edge_len_[id];
+			return 0.5 * edge_lengths_[id];
 		}
 		return std::nullopt;
 	}
@@ -65,8 +73,9 @@ class DelRipsEngine final : public ChromaticMultifiltrationBase {
 	) const -> std::vector<GridTuple> override;
 
   private:
-	// Euclidean lengths of all 1-simplices in base_complex_, indexed directly by dense edge ID.
-	std::vector<double> edge_len_;
+	// Precomputed Euclidean lengths of all 1-simplices in `base_complex_`,
+	// indexed directly by dense edge ID.
+	std::vector<double> edge_lengths_;
 };
 
 }  // namespace chalc::multifiltration

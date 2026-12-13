@@ -5,6 +5,24 @@
 
 namespace chalc::multifiltration {
 
+namespace {
+
+// Build a non-owning vector of const pointers to each facet's corner list so
+// owning convenience overloads can forward directly to the zero-copy span
+// implementations.
+[[nodiscard]]
+auto to_corner_pointers(const std::vector<std::vector<GridTuple>>& facet_corners)
+	-> std::vector<const std::vector<GridTuple>*> {
+	std::vector<const std::vector<GridTuple>*> pointers;
+	pointers.reserve(facet_corners.size());
+	for (const auto& corners: facet_corners) {
+		pointers.push_back(&corners);
+	}
+	return pointers;
+}
+
+}  // namespace
+
 auto lower_bound_index(const Eigen::Ref<const Eigen::VectorXd>& axis, const double value) noexcept
 	-> int {
 	const double* begin = axis.data();
@@ -24,56 +42,44 @@ auto axis_has_zero(const Eigen::Ref<const Eigen::VectorXd>& axis) noexcept -> bo
 	return zero_idx < axis.size() && axis[zero_idx] == 0.0;
 }
 
-auto pareto_minimal(std::vector<GridTuple> points) -> std::vector<GridTuple> {
-	if (points.empty()) {
-		return {};
-	}
-	std::sort(points.begin(), points.end());
-	points.erase(std::unique(points.begin(), points.end()), points.end());
-
-	const uint8_t          num_coords = points[0].size;
-	std::vector<GridTuple> frontier;
-	frontier.reserve(points.size());
-	for (const GridTuple& cand: points) {
-		bool dominated = false;
-		for (const GridTuple& prev: frontier) {
-			bool all_le = true;
-			for (uint8_t k = 0; k < num_coords; ++k) {
-				if (prev.coords[k] > cand.coords[k]) {
-					all_le = false;
-					break;
-				}
-			}
-			if (all_le) {
-				dominated = true;
-				break;
-			}
-		}
-		if (!dominated) {
-			frontier.push_back(cand);
-		}
-	}
-	return frontier;
-}
-
 auto dominated_by_frontier(
 	const GridTuple&                 query,
 	const std::span<const GridTuple> frontier
 ) noexcept -> bool {
 	const uint8_t num_coords = query.size;
-	for (const GridTuple& z_pt: frontier) {
-		bool all_le = true;
-		for (uint8_t k = 0; k < num_coords; ++k) {
-			if (z_pt.coords[k] > query.coords[k]) {
-				all_le = false;
+	for (const GridTuple& frontier_pt: frontier) {
+		bool all_coords_le = true;
+		for (uint8_t pos = 0; pos < num_coords; ++pos) {
+			if (frontier_pt.coords[pos] > query.coords[pos]) {
+				all_coords_le = false;
 				break;
 			}
 		}
-		if (all_le) {
+		if (all_coords_le) {
 			return true;
 		}
 	}
 	return false;
+}
+
+auto pareto_minimal(std::vector<GridTuple> points) -> std::vector<GridTuple> {
+	if (points.empty()) {
+		return {};
+	}
+	// Sorting lexicographically guarantees that any tuple dominating `candidate`
+	// has already been processed and (by transitivity) some minimal element
+	// dominating `candidate` already sits in `frontier`.
+	std::sort(points.begin(), points.end());
+	points.erase(std::unique(points.begin(), points.end()), points.end());
+
+	std::vector<GridTuple> frontier;
+	frontier.reserve(points.size());
+	for (const GridTuple& candidate: points) {
+		if (!dominated_by_frontier(candidate, frontier)) {
+			frontier.push_back(candidate);
+		}
+	}
+	return frontier;
 }
 
 auto intersect_staircases_2d(
@@ -84,26 +90,28 @@ auto intersect_staircases_2d(
 	if (facet_corners.empty() || num_axis_0 <= 0 || num_axis_1 <= 0) {
 		return {};
 	}
-	for (const auto* corners: facet_corners) {
-		if (corners == nullptr || corners->empty()) {
+	for (const auto* corners_ptr: facet_corners) {
+		if (corners_ptr == nullptr || corners_ptr->empty()) {
 			return {};
 		}
 	}
 
-	std::vector<int> max_j(static_cast<size_t>(num_axis_0), 0);
+	// Accumulate the pointwise maximum step function max_j[i] = max_f J_f(i),
+	// where J_f(i) = num_axis_1 encodes "facet f is not born for any j at row i".
+	std::vector<int> max_j_by_row(static_cast<size_t>(num_axis_0), 0);
 	for (const auto* corners_ptr: facet_corners) {
 		const auto& corners = *corners_ptr;
 		const int   first_i = corners[0].coords[0];
-		for (int idx_i = 0; idx_i < first_i; ++idx_i) {
-			max_j[static_cast<size_t>(idx_i)] = num_axis_1;
+		for (int row_i = 0; row_i < first_i; ++row_i) {
+			max_j_by_row[static_cast<size_t>(row_i)] = num_axis_1;
 		}
-		const size_t n_corners = corners.size();
-		for (size_t pos = 0; pos < n_corners; ++pos) {
+		const size_t num_corners = corners.size();
+		for (size_t pos = 0; pos < num_corners; ++pos) {
 			const int corner_i = corners[pos].coords[0];
 			const int corner_j = corners[pos].coords[1];
-			const int next_i   = (pos + 1 < n_corners) ? corners[pos + 1].coords[0] : num_axis_0;
-			for (int idx_i = corner_i; idx_i < next_i; ++idx_i) {
-				auto& slot = max_j[static_cast<size_t>(idx_i)];
+			const int next_i   = (pos + 1 < num_corners) ? corners[pos + 1].coords[0] : num_axis_0;
+			for (int row_i = corner_i; row_i < next_i; ++row_i) {
+				auto& slot = max_j_by_row[static_cast<size_t>(row_i)];
 				if (corner_j > slot) {
 					slot = corner_j;
 				}
@@ -111,12 +119,14 @@ auto intersect_staircases_2d(
 		}
 	}
 
+	// Extract the Pareto-minimal corners: indices where the non-increasing
+	// envelope `max_j_by_row` strictly drops below the previously emitted column.
 	std::vector<GridTuple> result;
 	int                    prev_j = num_axis_1;
-	for (int idx_i = 0; idx_i < num_axis_0; ++idx_i) {
-		const int cur_j = max_j[static_cast<size_t>(idx_i)];
+	for (int row_i = 0; row_i < num_axis_0; ++row_i) {
+		const int cur_j = max_j_by_row[static_cast<size_t>(row_i)];
 		if (cur_j < prev_j) {
-			result.push_back(GridTuple::make_pair(idx_i, cur_j));
+			result.push_back(GridTuple::make_pair(row_i, cur_j));
 			prev_j = cur_j;
 		}
 	}
@@ -128,12 +138,7 @@ auto intersect_staircases_2d(
 	const int                                  num_axis_0,
 	const int                                  num_axis_1
 ) -> std::vector<GridTuple> {
-	std::vector<const std::vector<GridTuple>*> ptrs;
-	ptrs.reserve(facet_corners.size());
-	for (const auto& fc: facet_corners) {
-		ptrs.push_back(&fc);
-	}
-	return intersect_staircases_2d(ptrs, num_axis_0, num_axis_1);
+	return intersect_staircases_2d(to_corner_pointers(facet_corners), num_axis_0, num_axis_1);
 }
 
 auto intersect_upper_sets_nd(const std::span<const std::vector<GridTuple>* const> facet_corners)
@@ -141,26 +146,28 @@ auto intersect_upper_sets_nd(const std::span<const std::vector<GridTuple>* const
 	if (facet_corners.empty()) {
 		return {};
 	}
-	for (const auto* corners: facet_corners) {
-		if (corners == nullptr || corners->empty()) {
+	for (const auto* corners_ptr: facet_corners) {
+		if (corners_ptr == nullptr || corners_ptr->empty()) {
 			return {};
 		}
 	}
 
+	// Fold each facet's upper set into `accumulated` via coordinatewise joins
+	// followed by immediate Pareto reduction to keep intermediate frontiers small.
 	std::vector<GridTuple> accumulated = *facet_corners[0];
 	const uint8_t          num_params  = accumulated[0].size;
 	std::vector<GridTuple> joins;
 
-	for (size_t f_idx = 1; f_idx < facet_corners.size(); ++f_idx) {
-		const auto& corners = *facet_corners[f_idx];
+	for (size_t facet_idx = 1; facet_idx < facet_corners.size(); ++facet_idx) {
+		const auto& next_corners = *facet_corners[facet_idx];
 		joins.clear();
-		joins.reserve(accumulated.size() * corners.size());
+		joins.reserve(accumulated.size() * next_corners.size());
 		for (const GridTuple& pt_a: accumulated) {
-			for (const GridTuple& pt_b: corners) {
+			for (const GridTuple& pt_b: next_corners) {
 				GridTuple joined;
 				joined.size = num_params;
-				for (uint8_t k = 0; k < num_params; ++k) {
-					joined.coords[k] = std::max(pt_a.coords[k], pt_b.coords[k]);
+				for (uint8_t coord = 0; coord < num_params; ++coord) {
+					joined.coords[coord] = std::max(pt_a.coords[coord], pt_b.coords[coord]);
 				}
 				joins.push_back(joined);
 			}
@@ -175,12 +182,7 @@ auto intersect_upper_sets_nd(const std::span<const std::vector<GridTuple>* const
 
 auto intersect_upper_sets_nd(const std::vector<std::vector<GridTuple>>& facet_corners)
 	-> std::vector<GridTuple> {
-	std::vector<const std::vector<GridTuple>*> ptrs;
-	ptrs.reserve(facet_corners.size());
-	for (const auto& fc: facet_corners) {
-		ptrs.push_back(&fc);
-	}
-	return intersect_upper_sets_nd(ptrs);
+	return intersect_upper_sets_nd(to_corner_pointers(facet_corners));
 }
 
 auto corners_from_curve_2d(
@@ -191,52 +193,63 @@ auto corners_from_curve_2d(
 	const double                             r0_at_zero_r1,
 	const bool                               swapped
 ) -> std::vector<GridTuple> {
-	const int num_0 = static_cast<int>(axis_0.size());
-	const int num_1 = static_cast<int>(axis_1.size());
-	if (num_0 == 0 || num_1 == 0) {
+	const int num_axis_0 = static_cast<int>(axis_0.size());
+	const int num_axis_1 = static_cast<int>(axis_1.size());
+	if (num_axis_0 == 0 || num_axis_1 == 0) {
 		return {};
 	}
 
-	const int  j_nonneg        = lower_bound_index(axis_1, 0.0);
-	const int  j_pos           = upper_bound_index(axis_1, 0.0);
-	const bool has_zero_axis_1 = j_nonneg < j_pos;
+	// Locate 0.0 on axis_1 (if present) so interior curve entries that evaluate
+	// to r_1 == 0 can be checked against the exact boundary threshold on axis_0.
+	const int  j_first_nonneg  = lower_bound_index(axis_1, 0.0);
+	const int  j_first_pos     = upper_bound_index(axis_1, 0.0);
+	const bool has_zero_axis_1 = j_first_nonneg < j_first_pos;
 
-	std::vector<int> j_indices(static_cast<size_t>(num_0), num_1);
-	for (int idx_i = 0; idx_i < num_0; ++idx_i) {
-		const double thresh = r1_threshold[idx_i];
-		int          j      = lower_bound_index(axis_1, thresh * (1.0 - GEOM_TOL));
-		if (has_zero_axis_1 && axis_0[idx_i] > 0.0 && j == j_nonneg &&
-		    axis_0[idx_i] * (1.0 + GEOM_TOL) < r0_at_zero_r1) {
-			j = j_pos;
+	std::vector<int> min_j_by_row(static_cast<size_t>(num_axis_0), num_axis_1);
+	for (int row_i = 0; row_i < num_axis_0; ++row_i) {
+		const double threshold = r1_threshold[row_i];
+		int          col_j     = lower_bound_index(axis_1, threshold * (1.0 - GEOM_TOL));
+		if (has_zero_axis_1 && axis_0[row_i] > 0.0 && col_j == j_first_nonneg &&
+		    axis_0[row_i] * (1.0 + GEOM_TOL) < r0_at_zero_r1) {
+			// On the r_1 == 0 boundary hyperplane, birth requires the stricter
+			// Voronoi threshold r_0 >= r0_at_zero_r1; bump to the first strictly
+			// positive sample on axis_1.
+			col_j = j_first_pos;
 		}
-		j_indices[static_cast<size_t>(idx_i)] = j;
+		min_j_by_row[static_cast<size_t>(row_i)] = col_j;
 	}
 
-	const int i_nonneg = lower_bound_index(axis_0, 0.0);
-	const int i_pos    = upper_bound_index(axis_0, 0.0);
-	if (i_nonneg < i_pos) {
+	// Override the r_0 == 0 row (if present on axis_0) with the exact boundary
+	// birth threshold `r1_at_zero_r0`.
+	const int i_first_nonneg = lower_bound_index(axis_0, 0.0);
+	const int i_first_pos    = upper_bound_index(axis_0, 0.0);
+	if (i_first_nonneg < i_first_pos) {
 		if (std::isfinite(r1_at_zero_r0)) {
-			j_indices[static_cast<size_t>(i_nonneg)] =
+			min_j_by_row[static_cast<size_t>(i_first_nonneg)] =
 				lower_bound_index(axis_1, r1_at_zero_r0 * (1.0 - GEOM_TOL));
 		} else {
-			j_indices[static_cast<size_t>(i_nonneg)] = num_1;
+			min_j_by_row[static_cast<size_t>(i_first_nonneg)] = num_axis_1;
 		}
 	}
 
+	// Scan rows in ascending order and emit strictly decreasing column drops.
 	std::vector<GridTuple> corners;
-	int                    prev_j = num_1;
-	for (int idx_i = 0; idx_i < num_0; ++idx_i) {
-		const int cur_j = j_indices[static_cast<size_t>(idx_i)];
+	int                    prev_j = num_axis_1;
+	for (int row_i = 0; row_i < num_axis_0; ++row_i) {
+		const int cur_j = min_j_by_row[static_cast<size_t>(row_i)];
 		if (cur_j < prev_j) {
-			corners.push_back(GridTuple::make_pair(idx_i, cur_j));
+			corners.push_back(GridTuple::make_pair(row_i, cur_j));
 			prev_j = cur_j;
 		}
 	}
 
+	// If the caller swapped (col_0, col_1) so the swept curve ran along col_1,
+	// swap coordinates back and reverse so the returned corners remain sorted
+	// with first coordinate strictly increasing and second strictly decreasing.
 	if (swapped) {
 		std::reverse(corners.begin(), corners.end());
-		for (GridTuple& c: corners) {
-			std::swap(c.coords[0], c.coords[1]);
+		for (GridTuple& corner: corners) {
+			std::swap(corner.coords[0], corner.coords[1]);
 		}
 	}
 	return corners;

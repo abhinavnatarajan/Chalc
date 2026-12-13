@@ -914,9 +914,16 @@ void fill_alpha_exact_serial(
 	}
 }
 
-// Compute the minimum enclosing ball radius for a single p-simplex (p >= 2) in IEEE-754 double
-// precision, dispatching zero-allocation closed-form 3-point and 4-point solvers before falling
-// back to ConstrainedMiniball (with exact arithmetic fallback).
+// Compute the minimum enclosing ball radius for a single p-simplex (p >= 2) in
+// IEEE-754 double precision, templated on ambient dimension `Dim` (`2`, `3`, or
+// `Eigen::Dynamic`) so low-dimensional vertex coordinates live on the stack.
+//
+// For 2-simplices (3 vertices) and 3-simplices (4 vertices), dispatches the
+// certified KKT closed-form solvers in `chalc::geometry` using raw coordinates
+// in ascending vertex order so face-supported and edge-supported radii are
+// bitwise identical across dimensions 1, 2, and 3. Any near-degenerate,
+// ambiguous, or higher-dimensional simplex (p >= 4) falls back transparently
+// to `cmb::miniball` with exact arithmetic fallback.
 template <int Dim>
 auto cech_simplex_double(
 	const MatrixXd&      points,
@@ -925,21 +932,23 @@ auto cech_simplex_double(
 ) -> double {
 	using VecD = Eigen::Matrix<double, Dim, 1>;
 	if (verts.size() == 3) {
-		const VecD p0 = points.col(static_cast<Eigen::Index>(verts[0]));
-		const VecD p1 = points.col(static_cast<Eigen::Index>(verts[1]));
-		const VecD p2 = points.col(static_cast<Eigen::Index>(verts[2]));
-		if (const auto fast = chalc::geometry::miniball_3pts_double<Dim>(p0, p1, p2);
-		    fast.has_value()) {
-			return std::sqrt(max(0.0, fast->second));
+		const VecD vert_0 = points.col(static_cast<Eigen::Index>(verts[0]));
+		const VecD vert_1 = points.col(static_cast<Eigen::Index>(verts[1]));
+		const VecD vert_2 = points.col(static_cast<Eigen::Index>(verts[2]));
+		if (const auto fast_ball =
+		        chalc::geometry::miniball_3pts_double<Dim>(vert_0, vert_1, vert_2);
+		    fast_ball.has_value()) {
+			return std::sqrt(max(0.0, fast_ball->second));
 		}
 	} else if (verts.size() == 4) {
-		const VecD p0 = points.col(static_cast<Eigen::Index>(verts[0]));
-		const VecD p1 = points.col(static_cast<Eigen::Index>(verts[1]));
-		const VecD p2 = points.col(static_cast<Eigen::Index>(verts[2]));
-		const VecD p3 = points.col(static_cast<Eigen::Index>(verts[3]));
-		if (const auto fast = chalc::geometry::miniball_4pts_double<Dim>(p0, p1, p2, p3);
-		    fast.has_value()) {
-			return std::sqrt(max(0.0, fast->second));
+		const VecD vert_0 = points.col(static_cast<Eigen::Index>(verts[0]));
+		const VecD vert_1 = points.col(static_cast<Eigen::Index>(verts[1]));
+		const VecD vert_2 = points.col(static_cast<Eigen::Index>(verts[2]));
+		const VecD vert_3 = points.col(static_cast<Eigen::Index>(verts[3]));
+		if (const auto fast_ball =
+		        chalc::geometry::miniball_4pts_double<Dim>(vert_0, vert_1, vert_2, vert_3);
+		    fast_ball.has_value()) {
+			return std::sqrt(max(0.0, fast_ball->second));
 		}
 	}
 	auto&& [centre, sq_radius, success] =
@@ -952,6 +961,10 @@ auto cech_simplex_double(
 	return std::sqrt(max(0.0, sq_radius));
 }
 
+// Fill Čech filtration values in double precision for dimensions 1 through
+// `solve_max_dim` on a single thread, then run a top-down monotonicity repair
+// pass (`enforce_cech_monotonicity`) that recomputes any inverted simplex in
+// exact arithmetic.
 template <int Dim>
 void fill_delaunay_cech_double_serial(
 	const MatrixXd& points,
@@ -959,22 +972,27 @@ void fill_delaunay_cech_double_serial(
 	const Index     solve_max_dim
 ) {
 	LazyExactToDouble lazy_to_double;
-	for (Index p = solve_max_dim; p > 1; --p) {
-		vector<Index> verts(static_cast<size_t>(p) + 1);
-		for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(p))) {
-			delX.vertex_idxs_into(p, simplex_id, verts);
-			delX.value_at(p, simplex_id) = cech_simplex_double<Dim>(points, verts, lazy_to_double);
+	for (Index dim = solve_max_dim; dim > 1; --dim) {
+		vector<Index> verts(static_cast<size_t>(dim) + 1);
+		for (const Index simplex_id: std::views::iota(Index{0}, delX.size_in_dimension(dim))) {
+			delX.vertex_idxs_into(dim, simplex_id, verts);
+			delX.value_at(dim, simplex_id) =
+				cech_simplex_double<Dim>(points, verts, lazy_to_double);
 		}
 	}
-	array<Index, 2> verts{};
+	array<Index, 2> edge_verts{};
 	for (const Index edge_id: std::views::iota(Index{0}, delX.size_in_dimension(1))) {
-		delX.vertex_idxs_into(1, edge_id, verts);
+		delX.vertex_idxs_into(1, edge_id, edge_verts);
 		delX.value_at(1, edge_id) =
-			edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
+			edge_half_length_double(points, edge_verts[0], edge_verts[1], lazy_to_double);
 	}
 	enforce_cech_monotonicity(points, delX, solve_max_dim, lazy_to_double);
 }
 
+// Parallel counterpart of `fill_delaunay_cech_double_serial`. Because Čech
+// radii for dimensions 1 .. `solve_max_dim` are completely independent of one
+// another, all dimensions are launched concurrently inside a single TBB
+// `task_group`, followed by a synchronized top-down monotonicity pass.
 template <int Dim>
 void fill_delaunay_cech_double_mt(
 	const MatrixXd& points,
@@ -985,17 +1003,17 @@ void fill_delaunay_cech_double_mt(
 	enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
 	arena.execute([&] -> void {
 		task_group tg;
-		for (Index p = solve_max_dim; p > 1; --p) {
-			const Index num_simplices = filt.size_in_dimension(p);
-			tg.run([&, p, num_simplices] -> void {
+		for (Index dim = solve_max_dim; dim > 1; --dim) {
+			const Index num_simplices = filt.size_in_dimension(dim);
+			tg.run([&, dim, num_simplices] -> void {
 				parallel_for(
 					blocked_range<Index>(0, num_simplices, 500),
-					[&](const blocked_range<Index>& r) -> void {
+					[&](const blocked_range<Index>& range) -> void {
 						auto&         lazy_to_double = thread_local_to_double.local();
-						vector<Index> verts(static_cast<size_t>(p) + 1);
-						for (const Index simplex_id: std::views::iota(r.begin(), r.end())) {
-							filt.vertex_idxs_into(p, simplex_id, verts);
-							filt.value_at(p, simplex_id) =
+						vector<Index> verts(static_cast<size_t>(dim) + 1);
+						for (const Index simplex_id: std::views::iota(range.begin(), range.end())) {
+							filt.vertex_idxs_into(dim, simplex_id, verts);
+							filt.value_at(dim, simplex_id) =
 								cech_simplex_double<Dim>(points, verts, lazy_to_double);
 						}
 					}
@@ -1006,13 +1024,17 @@ void fill_delaunay_cech_double_mt(
 		tg.run([&, num_edges] -> void {
 			parallel_for(
 				blocked_range<Index>(0, num_edges, 2000),
-				[&](const blocked_range<Index>& r) -> void {
+				[&](const blocked_range<Index>& range) -> void {
 					auto&           lazy_to_double = thread_local_to_double.local();
-					array<Index, 2> verts{};
-					for (const Index edge_id: std::views::iota(r.begin(), r.end())) {
-						filt.vertex_idxs_into(1, edge_id, verts);
-						filt.value_at(1, edge_id) =
-							edge_half_length_double(points, verts[0], verts[1], lazy_to_double);
+					array<Index, 2> edge_verts{};
+					for (const Index edge_id: std::views::iota(range.begin(), range.end())) {
+						filt.vertex_idxs_into(1, edge_id, edge_verts);
+						filt.value_at(1, edge_id) = edge_half_length_double(
+							points,
+							edge_verts[0],
+							edge_verts[1],
+							lazy_to_double
+						);
 					}
 				}
 			);
