@@ -4,13 +4,13 @@
 #include <algorithm>
 #include <array>
 #include <chalc/filtration/filtration.h>
-#include <chalc/multifiltration/_solver.h>
+#include <chalc/multiparameter/_solver.h>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 // -----------------------------------------------------------------------------
 // Shared geometric and grid-discretization tolerances
@@ -37,6 +37,11 @@ inline constexpr double MIN_SCALE = 1e-30;
 // Safety cap on geometric bracket doubling when bisecting along an unbounded
 // ray whose simplex never becomes born.
 inline constexpr double MAX_RAY_BOUND = 1e12;
+
+// Default absolute bisection width tolerance on the scalar ray parameter t
+// in `ChromaticMultifiltrationBase::slice_along_ray` when a simplex does not
+// have a closed-form ray birth time.
+inline constexpr double DEFAULT_RAY_BISECT_TOL = 1e-10;
 
 // Fixed-capacity stack-allocated integer grid index tuple of length
 // `size <= MAX_NUM_COLOURS`. Representing s-parameter grid corners on the stack
@@ -93,11 +98,15 @@ struct GridTuple {
 
 // Advance a lexicographic multi-index odometer `indices` in-place over the
 // Cartesian product [0, axis_lengths[0]) x ... x [0, axis_lengths[k-1]),
-// incrementing starting at position `start_pos` (usually `k - 1`, or `k - 2`
+// incrementing starting at position `carry_pos` (usually `k - 1`, or `k - 2`
 // when skipping the remainder of the innermost row).
 //
+// Preconditions:
+//   - `indices.size == axis_lengths.size()`.
+//   - `carry_pos < static_cast<int>(axis_lengths.size())`.
+//
 // Returns true if the odometer advanced to a valid next tuple, or false once
-// all tuples have been exhausted.
+// all tuples have been exhausted (or when `carry_pos < 0`).
 [[nodiscard]]
 inline auto advance_odometer(
 	GridTuple&                 indices,
@@ -195,7 +204,7 @@ auto first_true_left(
 
 	// Invariant: predicate(lo_idx) == false and predicate(hi_idx) == true.
 	while (hi_idx - lo_idx > 1) {
-		const int mid_idx = lo_idx + (hi_idx - lo_idx) / 2;
+		const int mid_idx = lo_idx + ((hi_idx - lo_idx) / 2);
 		if (predicate(mid_idx)) {
 			hi_idx = mid_idx;
 		} else {
@@ -242,7 +251,7 @@ auto first_true_right(const Predicate& predicate, const int lo_min, const int hi
 
 	// Invariant: predicate(lo_idx) == false and predicate(hi_idx) == true.
 	while (hi_idx - lo_idx > 1) {
-		const int mid_idx = lo_idx + (hi_idx - lo_idx) / 2;
+		const int mid_idx = lo_idx + ((hi_idx - lo_idx) / 2);
 		if (predicate(mid_idx)) {
 			hi_idx = mid_idx;
 		} else {
@@ -338,4 +347,4 @@ auto corners_from_curve_2d(
 	bool                                     swapped = false
 ) -> std::vector<GridTuple>;
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter

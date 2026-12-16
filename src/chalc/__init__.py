@@ -31,6 +31,6 @@ if platform.system() == "Windows":
 else:
 	from . import chromatic
 
-from . import morphisms, multifiltration, plotting
+from . import morphisms, multiparameter, plotting
 
-__all__ = ["chromatic", "filtration", "morphisms", "multifiltration", "plotting"]
+__all__ = ["chromatic", "filtration", "morphisms", "multiparameter", "plotting"]

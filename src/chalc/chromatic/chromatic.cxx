@@ -77,8 +77,71 @@ using std::to_string;
 using std::tuple;
 using std::vector;
 
+// Minimum complex/edge sizes before spawning TBB worker tasks.
 constexpr size_t PARALLEL_SIMPLEX_THRESHOLD = 1000;
 constexpr Index  PARALLEL_EDGE_THRESHOLD    = 10000;
+
+// TBB `blocked_range` grain sizes tuned to the per-simplex cost of each pass:
+//   - `PARALLEL_SIMPLEX_GRAIN_SIZE`:    alpha and higher-dimensional Čech solves.
+//   - `PARALLEL_CECH_LIGHT_GRAIN_SIZE`: Čech edge lengths and monotonicity checks.
+//   - `PARALLEL_RIPS_EDGE_GRAIN_SIZE`:  Delaunay--Rips edge length evaluations.
+constexpr Index PARALLEL_SIMPLEX_GRAIN_SIZE    = 500;
+constexpr Index PARALLEL_CECH_LIGHT_GRAIN_SIZE = 2000;
+constexpr Index PARALLEL_RIPS_EDGE_GRAIN_SIZE  = 10000;
+
+// Validate that all coordinates in `points` are finite and that no two columns
+// share identical spatial coordinates (regardless of colour).
+void validate_unique_finite_points(const MatrixXd& points) {
+	const Eigen::Index num_points = points.cols();
+	if (num_points == 0) {
+		return;
+	}
+	const Eigen::Index ambient_dim = points.rows();
+	if (ambient_dim <= 0) {
+		throw domain_error("Ambient dimension of points must be positive.");
+	}
+	if (!points.allFinite()) {
+		throw domain_error("Point coordinates must be finite.");
+	}
+	if (num_points <= 1) {
+		return;
+	}
+	vector<Eigen::Index> order(static_cast<size_t>(num_points));
+	std::ranges::iota(order, Eigen::Index{0});
+	auto col_less = [&](const Eigen::Index lhs_col, const Eigen::Index rhs_col) -> bool {
+		for (Eigen::Index row = 0; row < ambient_dim; ++row) {
+			const double lhs_val = points(row, lhs_col);
+			const double rhs_val = points(row, rhs_col);
+			if (lhs_val != rhs_val) {
+				return lhs_val < rhs_val;
+			}
+		}
+		return false;
+	};
+	sort(order, col_less);
+	for (size_t i = 1; i < order.size(); ++i) {
+		if (points.col(order[i - 1]) == points.col(order[i])) {
+			throw domain_error("Input point cloud must not contain duplicate points.");
+		}
+	}
+}
+
+// Validate point cloud dimensions and finiteness before assigning Čech
+// filtration values in-place on an existing Filtration.
+void validate_cech_inputs(const Filtration& filt, const MatrixXd& points) {
+	if (points.cols() < 0 || !std::cmp_equal(points.cols(), filt.num_vertices())) {
+		throw domain_error("Number of points must match filtration.num_vertices().");
+	}
+	if (points.cols() == 0) {
+		return;
+	}
+	if (points.rows() <= 0) {
+		throw domain_error("Ambient dimension of points must be positive.");
+	}
+	if (!points.allFinite()) {
+		throw domain_error("Point coordinates must be finite.");
+	}
+}
 
 // Wrapper that constructs TypeConverter<SolutionExactType, double> (and its internal GMP mpq_t
 // buffers) lazily on first fallback. When a DOUBLE-precision call triggers zero exact fallbacks,
@@ -193,9 +256,7 @@ auto delaunay_impl(const MatrixXd& Y, const span<const Colour> colours) -> Filtr
 	// Initialise the filtration with the actual dimension of the triangulation.
 	// This way we have the correct dimension even if there are degenerate cases.
 	int cur_dim = delY.current_dimension();
-	if (cur_dim < 0) {
-		cur_dim = 0;
-	}
+	cur_dim     = std::max(cur_dim, 0);
 	// Safe: Y.cols() == X.cols() < INVALID_IDX and cur_dim < Y.cols().
 	const auto num_verts = static_cast<Index>(Y.cols());
 	const auto dim       = static_cast<Index>(cur_dim);
@@ -294,11 +355,11 @@ auto min_cofacet_filt_value(const Filtration& delX, const Index p, const Index s
 }
 
 // Check whether the p-simplex (p, simplex_id) has any (p - 1)-facet whose filtration value
-// exceeds value_at(p, simplex_id). If an inversion is found, immediately recompute (p, simplex_id)
-// in exact arithmetic (capped at the minimum value of its already-finalized (p + 1)-cofacets
-// when p < max_dim so recomputation never violates monotonicity above dimension p),
-// write the updated value into delX.value_at(p, simplex_id), and return true so the caller
-// propagates the lowered value downwards after the dimension-p loop completes.
+// exceeds value_at(p, simplex_id). If an inversion is found, immediately recompute
+// (p, simplex_id) in exact arithmetic (capped at the minimum value of its already-finalized
+// (p + 1)-cofacets when p < max_dim so recomputation never violates monotonicity above
+// dimension p), write the updated value into delX.value_at(p, simplex_id), and return true
+// so the caller propagates the lowered value downwards after the dimension-p loop completes.
 //
 // Thread safety: safe to call concurrently across distinct simplex_id values in the same
 // dimension p because dimensions p - 1 and p + 1 are strictly read-only during this step,
@@ -385,7 +446,7 @@ void enforce_cech_monotonicity_parallel(
 		const Index num_simplices = delX.size_in_dimension(p);
 		arena.execute([&] -> void {
 			parallel_for(
-				blocked_range<Index>(0, num_simplices, 2000),
+				blocked_range<Index>(0, num_simplices, PARALLEL_CECH_LIGHT_GRAIN_SIZE),
 				[&](const blocked_range<Index>& r) -> void {
 					auto&         lazy_to_double = thread_local_to_double.local();
 					auto&         local_inv      = thread_local_inverted.local();
@@ -587,10 +648,9 @@ void alpha_simplex_double(
 	AlphaWorkspace<Dim>&     ws,
 	LazyExactToDouble&       lazy_to_double
 ) {
-	constexpr double eq_rel_tol  = 1e-9;
-	constexpr double stack_tol   = 1e-9;
-	constexpr double scale_floor = 1e-30;
-	using VecD                   = Eigen::Matrix<double, Dim, 1>;
+	constexpr double eq_rel_tol = 1e-9;
+	constexpr double stack_tol  = 1e-9;
+	using VecD                  = Eigen::Matrix<double, Dim, 1>;
 
 	prepare_alpha_simplex_workspace(delX, colours, p, simplex_id, ws);
 
@@ -720,13 +780,15 @@ void alpha_simplex_double(
 			r_min_sq = min(r_min_sq, d2);
 			r_max_sq = max(r_max_sq, d2);
 		}
-		if (local_verts_j.size() >= 2) {
-			const double eq_scale = max({r_max_sq, sq_radius, scale_floor});
-			if (r_max_sq - r_min_sq > eq_rel_tol * eq_scale ||
-			    r_max_sq > sq_radius * (1.0 + eq_rel_tol) + 1e-15) {
-				run_exact_fallback();
-				return;
-			}
+		const double eq_scale = max(r_max_sq, sq_radius);
+		// Verify enclosure directly in ambient coordinates for every colour class
+		// (catching any discrepancy from projected/algebraic fast paths or SVD
+		// nullspace lifting), and verify same-colour equidistance when >= 2 vertices
+		// share colour `j`.
+		if (r_max_sq - sq_radius > eq_rel_tol * eq_scale ||
+		    (local_verts_j.size() >= 2 && r_max_sq - r_min_sq > eq_rel_tol * eq_scale)) {
+			run_exact_fallback();
+			return;
 		}
 
 		if (p == delX.dimension()) {
@@ -747,7 +809,7 @@ void alpha_simplex_double(
 		}
 		const double delta_lo = min_ext_sq - r_max_sq;
 		const double delta_hi = min_ext_sq - r_min_sq;
-		const double scale    = max({r_max_sq, min_ext_sq, sq_radius, scale_floor});
+		const double scale    = max({r_max_sq, min_ext_sq, sq_radius});
 		if (delta_hi < -stack_tol * scale) {
 			// At least one external vertex of colour j lies strictly inside the colour-j ball;
 			// the stack is certainly non-empty regardless of other colours.
@@ -838,7 +900,7 @@ void alpha_double_mt(
 		const Index num_simplices = delX.size_in_dimension(p);
 		arena.execute([&] -> void {
 			parallel_for(
-				blocked_range<Index>(0, num_simplices, 500),
+				blocked_range<Index>(0, num_simplices, PARALLEL_SIMPLEX_GRAIN_SIZE),
 				[&](const blocked_range<Index>& r) -> void {
 					auto& lazy_to_double = thread_local_to_double.local();
 					auto& ws             = thread_local_ws.local();
@@ -1007,7 +1069,7 @@ void fill_delaunay_cech_double_mt(
 			const Index num_simplices = filt.size_in_dimension(dim);
 			tg.run([&, dim, num_simplices] -> void {
 				parallel_for(
-					blocked_range<Index>(0, num_simplices, 500),
+					blocked_range<Index>(0, num_simplices, PARALLEL_SIMPLEX_GRAIN_SIZE),
 					[&](const blocked_range<Index>& range) -> void {
 						auto&         lazy_to_double = thread_local_to_double.local();
 						vector<Index> verts(static_cast<size_t>(dim) + 1);
@@ -1023,7 +1085,7 @@ void fill_delaunay_cech_double_mt(
 		const Index num_edges = filt.size_in_dimension(1);
 		tg.run([&, num_edges] -> void {
 			parallel_for(
-				blocked_range<Index>(0, num_edges, 2000),
+				blocked_range<Index>(0, num_edges, PARALLEL_CECH_LIGHT_GRAIN_SIZE),
 				[&](const blocked_range<Index>& range) -> void {
 					auto&           lazy_to_double = thread_local_to_double.local();
 					array<Index, 2> edge_verts{};
@@ -1106,91 +1168,42 @@ void fill_delaunay_cech_serial(const MatrixXd& points, Filtration& delX) {
 
 namespace chalc {
 
-// Validate that all coordinates in X are finite and that no two columns share identical
-// spatial coordinates (regardless of colour).
-void validate_unique_finite_points(const MatrixXd& X) {
-	const Eigen::Index n = X.cols();
-	if (n == 0) {
-		return;
-	}
-	const Eigen::Index d = X.rows();
-	if (d <= 0) {
-		throw domain_error("Ambient dimension of points must be positive.");
-	}
-	if (!X.allFinite()) {
-		throw domain_error("Point coordinates must be finite.");
-	}
-	if (n <= 1) {
-		return;
-	}
-	vector<Eigen::Index> order(static_cast<size_t>(n));
-	std::iota(order.begin(), order.end(), Eigen::Index{0});
-	auto col_less = [&](const Eigen::Index a, const Eigen::Index b) -> bool {
-		for (Eigen::Index r = 0; r < d; ++r) {
-			const double va = X(r, a);
-			const double vb = X(r, b);
-			if (va != vb) {
-				return va < vb;
-			}
-		}
-		return false;
-	};
-	sort(order, col_less);
-	for (size_t i = 1; i < order.size(); ++i) {
-		if (X.col(order[i - 1]) == X.col(order[i])) {
-			throw domain_error("Input point cloud must not contain duplicate points.");
-		}
-	}
-}
-
-void validate_cech_inputs(const Filtration& filt, const MatrixXd& points) {
-	if (points.cols() < 0 || !std::cmp_equal(points.cols(), filt.num_vertices())) {
-		throw domain_error("Number of points must match filtration.num_vertices().");
-	}
-	if (points.cols() == 0) {
-		return;
-	}
-	if (points.rows() <= 0) {
-		throw domain_error("Ambient dimension of points must be positive.");
-	}
-	if (!points.allFinite()) {
-		throw domain_error("Point coordinates must be finite.");
-	}
-}
-
 // Create a Delaunay triangulation from a collection of coordinate vectors.
 template <typename Concurrency_tag>
-auto delaunay(const MatrixXd& X, const span<const Colour> colours) -> Filtration {
-	if (X.cols() < 0 || std::cmp_greater_equal(X.cols(), INVALID_IDX)) {
+auto delaunay(const MatrixXd& points, const span<const Colour> colours) -> Filtration {
+	if (points.cols() < 0 || std::cmp_greater_equal(points.cols(), INVALID_IDX)) {
 		throw runtime_error("Number of points is too large.");
 	}
-	if (colours.size() != static_cast<size_t>(X.cols())) {
+	if (colours.size() != static_cast<size_t>(points.cols())) {
 		throw domain_error("len(colours) must equal number of points.");
 	}
-	if (X.cols() == 0) {
+	if (points.cols() == 0) {
 		return Filtration{0, 0};
 	}
-	validate_unique_finite_points(X);
+	validate_unique_finite_points(points);
 
 	// Chromatic lift of the point cloud (validates raw colour labels < MAX_NUM_COLOURS).
-	const MatrixXd Y(chromatic_lift(X, colours));
-	if (Y.rows() > static_cast<Eigen::Index>(numeric_limits<int>::max())) {
+	const MatrixXd lifted_points(chromatic_lift(points, colours));
+	if (lifted_points.rows() > static_cast<Eigen::Index>(numeric_limits<int>::max())) {
 		throw runtime_error("Dimension of stratified points is too large.");
 	}
 
-	switch (Y.rows()) {
+	switch (lifted_points.rows()) {
 		case 1 :
-			return delaunay_impl<CGAL::Dimension_tag<1>, Concurrency_tag>(Y, colours);
+			return delaunay_impl<CGAL::Dimension_tag<1>, Concurrency_tag>(lifted_points, colours);
 		case 2 :
-			return delaunay_impl<CGAL::Dimension_tag<2>, Concurrency_tag>(Y, colours);
+			return delaunay_impl<CGAL::Dimension_tag<2>, Concurrency_tag>(lifted_points, colours);
 		case 3 :
-			return delaunay_impl<CGAL::Dimension_tag<3>, Concurrency_tag>(Y, colours);
+			return delaunay_impl<CGAL::Dimension_tag<3>, Concurrency_tag>(lifted_points, colours);
 		case 4 :
-			return delaunay_impl<CGAL::Dimension_tag<4>, Concurrency_tag>(Y, colours);
+			return delaunay_impl<CGAL::Dimension_tag<4>, Concurrency_tag>(lifted_points, colours);
 		case 5 :
-			return delaunay_impl<CGAL::Dimension_tag<5>, Concurrency_tag>(Y, colours);
+			return delaunay_impl<CGAL::Dimension_tag<5>, Concurrency_tag>(lifted_points, colours);
 		default :
-			return delaunay_impl<CGAL::Dynamic_dimension_tag, Concurrency_tag>(Y, colours);
+			return delaunay_impl<CGAL::Dynamic_dimension_tag, Concurrency_tag>(
+				lifted_points,
+				colours
+			);
 	}
 }
 
@@ -1236,7 +1249,7 @@ auto delaunay_rips_parallel(
 
 		arena.execute([&] -> void {
 			parallel_for(
-				blocked_range<Index>(0, num_edges, 10000),
+				blocked_range<Index>(0, num_edges, PARALLEL_RIPS_EDGE_GRAIN_SIZE),
 				[&](const blocked_range<Index>& r) -> void {
 					auto&&          to_double = thread_local_to_double.local();
 					array<Index, 2> verts{};
@@ -1257,7 +1270,7 @@ auto delaunay_rips_parallel(
 		enumerable_thread_specific<LazyExactToDouble> thread_local_to_double;
 		arena.execute([&] -> void {
 			parallel_for(
-				blocked_range<Index>(0, num_edges, 10000),
+				blocked_range<Index>(0, num_edges, PARALLEL_RIPS_EDGE_GRAIN_SIZE),
 				[&](const blocked_range<Index>& r) -> void {
 					auto&           lazy_to_double = thread_local_to_double.local();
 					array<Index, 2> verts{};
@@ -1337,7 +1350,7 @@ auto alpha_parallel(
 			const Index num_simplices = delX.size_in_dimension(p);
 			arena.execute([&] -> void {
 				parallel_for(
-					blocked_range<Index>(0, num_simplices, 500),
+					blocked_range<Index>(0, num_simplices, PARALLEL_SIMPLEX_GRAIN_SIZE),
 					[&](const blocked_range<Index>& r) -> void {
 						auto&& to_double = thread_local_to_double.local();
 						auto&  ws        = thread_local_ws.local();
@@ -1444,7 +1457,7 @@ void intersect_with_cech_parallel(
 				const Index num_simplices = filt.size_in_dimension(p);
 				tg.run([&, p, num_simplices] -> void {
 					parallel_for(
-						blocked_range<Index>(0, num_simplices, 500),
+						blocked_range<Index>(0, num_simplices, PARALLEL_SIMPLEX_GRAIN_SIZE),
 						[&](const blocked_range<Index>& r) -> void {
 							auto&&        to_double = thread_local_to_double.local();
 							vector<Index> verts(static_cast<size_t>(p) + 1);
@@ -1462,7 +1475,7 @@ void intersect_with_cech_parallel(
 			const Index num_edges = filt.size_in_dimension(1);
 			tg.run([&, num_edges] -> void {
 				parallel_for(
-					blocked_range<Index>(0, num_edges, 2000),
+					blocked_range<Index>(0, num_edges, PARALLEL_CECH_LIGHT_GRAIN_SIZE),
 					[&](const blocked_range<Index>& r) -> void {
 						auto&&          to_double = thread_local_to_double.local();
 						array<Index, 2> verts{};

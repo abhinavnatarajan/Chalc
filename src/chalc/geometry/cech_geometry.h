@@ -1,3 +1,7 @@
+/*
+ * Closed-form solutions for miniball algorithm with 3 and 4 points.
+ * Used by 1-parameter Delaunay--Čech filtration.
+ */
 #pragma once
 
 #include <Eigen/Core>
@@ -50,9 +54,9 @@ inline auto certified_acute_triangle_circumcircle(
 	// KKT optimality for a 3-point minimum enclosing ball requires the
 	// circumcenter to lie strictly inside the triangle's convex hull.
 	const double barycentric_a = 1.0 - solved->barycentric_1 - solved->barycentric_2;
-	if (!(solved->barycentric_1 > MINIBALL_AMBIGUITY_TOL &&
-	      solved->barycentric_2 > MINIBALL_AMBIGUITY_TOL &&
-	      barycentric_a > MINIBALL_AMBIGUITY_TOL)) {
+	if (solved->barycentric_1 <= MINIBALL_AMBIGUITY_TOL ||
+	    solved->barycentric_2 <= MINIBALL_AMBIGUITY_TOL ||
+	    barycentric_a <= MINIBALL_AMBIGUITY_TOL) {
 		return std::nullopt;
 	}
 
@@ -65,7 +69,7 @@ inline auto certified_acute_triangle_circumcircle(
 	// Verify equidistance to vertices b and c relative to vertex a.
 	const double dist_sq_b = (circumcenter_rel - edge_ab).squaredNorm();
 	const double dist_sq_c = (circumcenter_rel - edge_ac).squaredNorm();
-	const double scale     = std::max({sq_radius, dist_sq_b, dist_sq_c, SCALE_ABS_PAD});
+	const double scale     = std::max({sq_radius, dist_sq_b, dist_sq_c});
 	if (!std::isfinite(dist_sq_b) || !std::isfinite(dist_sq_c) ||
 	    std::abs(dist_sq_b - sq_radius) > MINIBALL_RESIDUAL_TOL * scale ||
 	    std::abs(dist_sq_c - sq_radius) > MINIBALL_RESIDUAL_TOL * scale) {
@@ -130,7 +134,7 @@ inline auto miniball_3pts_double(
 		return std::nullopt;
 	}
 
-	const double obtuseness_margin = 2.0 * max_edge_sq - sq_perimeter;
+	const double obtuseness_margin = (2.0 * max_edge_sq) - sq_perimeter;
 
 	// Case 1: Strictly obtuse triangle -> diametral ball of the longest edge.
 	if (obtuseness_margin > MINIBALL_AMBIGUITY_TOL * sq_perimeter) {
@@ -141,7 +145,7 @@ inline auto miniball_3pts_double(
 		} else if (sq_len_02 == max_edge_sq) {
 			center_rel = 0.5 * edge_02;
 		} else {
-			center_rel = edge_01 + 0.5 * edge_12;
+			center_rel = edge_01 + (0.5 * edge_12);
 		}
 		if (!center_rel.allFinite() || !std::isfinite(sq_radius)) {
 			return std::nullopt;
@@ -204,10 +208,10 @@ inline auto miniball_4pts_double(
 
 	// Precompute all six pairwise squared edge lengths directly from raw
 	// coordinates and record the longest edge (longest_i, longest_j).
-	double edge_sq[4][4]   = {};
-	int    longest_i       = 0;
-	int    longest_j       = 1;
-	double longest_edge_sq = -1.0;
+	std::array<std::array<double, 4>, 4> edge_sq         = {};
+	int                                  longest_i       = 0;
+	int                                  longest_j       = 1;
+	double                               longest_edge_sq = -1.0;
 	for (int i = 0; i < 4; ++i) {
 		for (int j = i + 1; j < 4; ++j) {
 			const double sq_len =
@@ -250,18 +254,18 @@ inline auto miniball_4pts_double(
 		    !std::isfinite(dist_sq_2)) {
 			return std::nullopt;
 		}
-		const double scale_1 = std::max({sq_radius, dist_sq_1, SCALE_ABS_PAD});
-		const double scale_2 = std::max({sq_radius, dist_sq_2, SCALE_ABS_PAD});
-		if (dist_sq_1 < sq_radius - MINIBALL_AMBIGUITY_TOL * scale_1 &&
-		    dist_sq_2 < sq_radius - MINIBALL_AMBIGUITY_TOL * scale_2) {
-			const VecD center_rel = (base_vert - p0) + half_edge;
+		const double scale_1 = std::max(sq_radius, dist_sq_1);
+		const double scale_2 = std::max(sq_radius, dist_sq_2);
+		if (dist_sq_1 < sq_radius - (MINIBALL_AMBIGUITY_TOL * scale_1) &&
+		    dist_sq_2 < sq_radius - (MINIBALL_AMBIGUITY_TOL * scale_2)) {
+			VecD center_rel = (base_vert - p0) + half_edge;
 			if (!center_rel.allFinite()) {
 				return std::nullopt;
 			}
-			return std::make_pair(center_rel, sq_radius);
+			return std::make_pair(std::move(center_rel), sq_radius);
 		}
-		if (dist_sq_1 <= sq_radius + MINIBALL_AMBIGUITY_TOL * scale_1 &&
-		    dist_sq_2 <= sq_radius + MINIBALL_AMBIGUITY_TOL * scale_2) {
+		if (dist_sq_1 <= sq_radius + (MINIBALL_AMBIGUITY_TOL * scale_1) &&
+		    dist_sq_2 <= sq_radius + (MINIBALL_AMBIGUITY_TOL * scale_2)) {
 			// At least one remaining vertex lies in the ambiguity band around
 			// the diametral sphere; defer to exact fallback.
 			return std::nullopt;
@@ -322,7 +326,7 @@ inline auto miniball_4pts_double(
 				const auto            coeffs = solve_3x3_sym_unit_gram(gram, rhs, GRAM_DET_TOL);
 				if (coeffs.has_value()) {
 					circumcenter_rel =
-						(*coeffs)[0] * unit_1 + (*coeffs)[1] * unit_2 + (*coeffs)[2] * unit_3;
+						((*coeffs)[0] * unit_1) + ((*coeffs)[1] * unit_2) + ((*coeffs)[2] * unit_3);
 					barycentric_123 = Eigen::Vector3d(
 						(*coeffs)[0] / len_01,
 						(*coeffs)[1] / len_02,
@@ -344,8 +348,7 @@ inline auto miniball_4pts_double(
 					const double dist_sq_1 = (circumcenter_rel - edge_01).squaredNorm();
 					const double dist_sq_2 = (circumcenter_rel - edge_02).squaredNorm();
 					const double dist_sq_3 = (circumcenter_rel - edge_03).squaredNorm();
-					const double scale =
-						std::max({sq_radius, dist_sq_1, dist_sq_2, dist_sq_3, SCALE_ABS_PAD});
+					const double scale     = std::max({sq_radius, dist_sq_1, dist_sq_2, dist_sq_3});
 					if (std::isfinite(sq_radius) && std::isfinite(dist_sq_1) &&
 					    std::isfinite(dist_sq_2) && std::isfinite(dist_sq_3) &&
 					    std::abs(dist_sq_1 - sq_radius) <= MINIBALL_RESIDUAL_TOL * scale &&
@@ -374,7 +377,7 @@ inline auto miniball_4pts_double(
 		const double sq_bc             = edge_sq[idx_b][idx_c];
 		const double face_sq_perimeter = sq_ab + sq_ac + sq_bc;
 		const double face_max_edge_sq  = std::max({sq_ab, sq_ac, sq_bc});
-		const double obtuseness_margin = 2.0 * face_max_edge_sq - face_sq_perimeter;
+		const double obtuseness_margin = (2.0 * face_max_edge_sq) - face_sq_perimeter;
 		if (obtuseness_margin > MINIBALL_AMBIGUITY_TOL * face_sq_perimeter) {
 			// A strictly obtuse face has a 2-point MEB, which was already ruled
 			// out by Step 1.
@@ -403,15 +406,15 @@ inline auto miniball_4pts_double(
 		if (!std::isfinite(dist_sq_opp)) {
 			return std::nullopt;
 		}
-		const double opp_scale = std::max({face_sq_radius, dist_sq_opp, SCALE_ABS_PAD});
-		if (dist_sq_opp < face_sq_radius - MINIBALL_AMBIGUITY_TOL * opp_scale) {
-			const VecD center_rel = (vert_a - p0) + face_center_rel;
+		const double opp_scale = std::max(face_sq_radius, dist_sq_opp);
+		if (dist_sq_opp < face_sq_radius - (MINIBALL_AMBIGUITY_TOL * opp_scale)) {
+			VecD center_rel = (vert_a - p0) + face_center_rel;
 			if (!center_rel.allFinite()) {
 				return std::nullopt;
 			}
-			return std::make_pair(center_rel, face_sq_radius);
+			return std::make_pair(std::move(center_rel), face_sq_radius);
 		}
-		if (dist_sq_opp <= face_sq_radius + MINIBALL_AMBIGUITY_TOL * opp_scale) {
+		if (dist_sq_opp <= face_sq_radius + (MINIBALL_AMBIGUITY_TOL * opp_scale)) {
 			return std::nullopt;
 		}
 	}

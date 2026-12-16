@@ -11,16 +11,16 @@ import numpy as np
 import pytest
 
 import chalc as ch
-from chalc.multifiltration import (
-	ChromaticAlphaMultifiltration,
-	ChromaticDelCechMultifiltration,
-	ChromaticDelRipsMultifiltration,
-	ChromaticMultifiltration,
+from chalc.multiparameter import (
+	MultiparameterChromaticAlpha,
+	MultiparameterChromaticDelCech,
+	MultiparameterChromaticDelRips,
+	MultiparameterChromaticFiltration,
 	_core,
 	_solve_ball_feasibility_nd,
 )
-from chalc.multifiltration.alpha import _intersect_halfplanes_2d, _solve_affine_subspace
-from chalc.multifiltration.delaunay_cech import (
+from chalc.multiparameter.alpha import _intersect_halfplanes_2d, _solve_affine_subspace
+from chalc.multiparameter.delaunay_cech import (
 	_delcech_three_ball_dist_nd,
 	_delcech_three_equal_ball_dist_nd,
 )
@@ -42,8 +42,8 @@ def test_diagonal_slice_matches_one_parameter_filtrations_2d() -> None:
 	alpha_1p = ch.chromatic.alpha(points, colours)
 	delcech_1p = ch.chromatic.delaunay_cech(points, colours)
 
-	alpha_mp = ChromaticAlphaMultifiltration(points, colours)
-	delcech_mp = ChromaticDelCechMultifiltration(points, colours)
+	alpha_mp = MultiparameterChromaticAlpha(points, colours)
+	delcech_mp = MultiparameterChromaticDelCech(points, colours)
 
 	alpha_diag = alpha_mp.slice_along_ray([1.0, 1.0], tol=1e-10)
 	delcech_diag = delcech_mp.slice_along_ray([1.0, 1.0], tol=1e-10)
@@ -71,10 +71,10 @@ def test_diagonal_slice_matches_one_parameter_filtrations_1d() -> None:
 	alpha_1p = ch.chromatic.alpha(points, colours)
 	delcech_1p = ch.chromatic.delaunay_cech(points, colours)
 
-	alpha_diag = ChromaticAlphaMultifiltration(points, colours).slice_along_ray(
+	alpha_diag = MultiparameterChromaticAlpha(points, colours).slice_along_ray(
 		[1.0, 1.0], tol=1e-10
 	)
-	delcech_diag = ChromaticDelCechMultifiltration(points, colours).slice_along_ray(
+	delcech_diag = MultiparameterChromaticDelCech(points, colours).slice_along_ray(
 		[1.0, 1.0], tol=1e-10
 	)
 
@@ -99,8 +99,8 @@ def test_diagonal_slice_and_asymmetric_radii_3d() -> None:
 	alpha_1p = ch.chromatic.alpha(points, colours)
 	delcech_1p = ch.chromatic.delaunay_cech(points, colours)
 
-	alpha_mp = ChromaticAlphaMultifiltration(points, colours)
-	delcech_mp = ChromaticDelCechMultifiltration(points, colours)
+	alpha_mp = MultiparameterChromaticAlpha(points, colours)
+	delcech_mp = MultiparameterChromaticDelCech(points, colours)
 
 	alpha_diag = alpha_mp.slice_along_ray([1.0, 1.0], tol=1e-7)
 	delcech_diag = delcech_mp.slice_along_ray([1.0, 1.0], tol=1e-7)
@@ -145,7 +145,7 @@ def test_delrips_diagonal_and_interleaving() -> None:
 		points = rng.uniform(-1.0, 1.0, size=(dim, n_pts))
 		colours = rng.integers(0, 2, size=n_pts).tolist()
 		rips_1p = ch.chromatic.delaunay_rips(points, colours)
-		rips_diag = ChromaticDelRipsMultifiltration(points, colours).slice_along_ray([1.0, 1.0])
+		rips_diag = MultiparameterChromaticDelRips(points, colours).slice_along_ray([1.0, 1.0])
 		assert len(rips_diag) == len(rips_1p)
 		for simplex in rips_1p:
 			if simplex.dimension == 0:
@@ -155,8 +155,8 @@ def test_delrips_diagonal_and_interleaving() -> None:
 			)
 
 	pts2, cols2 = _sample_2d(seed=42, n=18)
-	dc2 = ChromaticDelCechMultifiltration(pts2, cols2)
-	dr2 = ChromaticDelRipsMultifiltration(pts2, cols2)
+	dc2 = MultiparameterChromaticDelCech(pts2, cols2)
+	dr2 = MultiparameterChromaticDelRips(pts2, cols2)
 	delta_2d = float(np.sqrt(4.0 / 3.0))
 	for radii in ([0.35, 0.55], [0.6, 0.3], [0.45, 0.45]):
 		r_arr = np.asarray(radii, dtype=np.float64)
@@ -174,7 +174,7 @@ def test_delrips_3d_grids_without_scipy() -> None:
 	rng3 = np.random.default_rng(19)
 	pts3 = rng3.uniform(-1.0, 1.0, size=(3, 10))
 	cols3 = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
-	dr3 = ChromaticDelRipsMultifiltration(pts3, cols3)
+	dr3 = MultiparameterChromaticDelRips(pts3, cols3)
 	g0 = np.linspace(0.0, 1.3, 7)
 	g1 = np.linspace(0.0, 1.3, 6)
 	crit3 = dr3.to_multicritical_grid([g0, g1], as_indices=True)
@@ -189,7 +189,7 @@ def test_delrips_3d_grids_without_scipy() -> None:
 	rng3c = np.random.default_rng(29)
 	pts3c = rng3c.uniform(-1.0, 1.0, size=(3, 9))
 	cols3c = [0, 0, 0, 1, 1, 1, 2, 2, 2]
-	dr3c = ChromaticDelRipsMultifiltration(pts3c, cols3c)
+	dr3c = MultiparameterChromaticDelRips(pts3c, cols3c)
 	g3c = [np.linspace(0.0, 1.1, 4)] * 3
 	crit3c = dr3c.to_multicritical_grid(g3c, as_indices=True)
 	for dim_simplices in dr3c.simplices_by_dim:
@@ -208,8 +208,8 @@ def test_3d_specializations_match_slsqp() -> None:
 	points = rng.uniform(-1.0, 1.0, size=(3, 10))
 	colours = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
 
-	alpha_mp = ChromaticAlphaMultifiltration(points, colours)
-	delcech_mp = ChromaticDelCechMultifiltration(points, colours)
+	alpha_mp = MultiparameterChromaticAlpha(points, colours)
+	delcech_mp = MultiparameterChromaticDelCech(points, colours)
 
 	for verts in alpha_mp.simplices_by_dim[2]:
 		if len({colours[v] for v in verts}) == 2:
@@ -239,9 +239,9 @@ def test_3d_2colour_grid_matches_direct_oracle() -> None:
 	g1 = np.linspace(0.0, 1.3, 5)
 
 	for cls in (
-		ChromaticAlphaMultifiltration,
-		ChromaticDelCechMultifiltration,
-		ChromaticDelRipsMultifiltration,
+		MultiparameterChromaticAlpha,
+		MultiparameterChromaticDelCech,
+		MultiparameterChromaticDelRips,
 	):
 		mf = cls(points, colours)
 		crit = mf.to_multicritical_grid([g0, g1], as_indices=True)
@@ -262,9 +262,9 @@ def test_three_colour_3d_grid_dimension_drop() -> None:
 	grid = [np.linspace(0.0, 1.1, 4), np.linspace(0.0, 1.1, 4), np.linspace(0.0, 1.1, 4)]
 
 	for cls in (
-		ChromaticAlphaMultifiltration,
-		ChromaticDelCechMultifiltration,
-		ChromaticDelRipsMultifiltration,
+		MultiparameterChromaticAlpha,
+		MultiparameterChromaticDelCech,
+		MultiparameterChromaticDelRips,
 	):
 		mf = cls(points, colours)
 		assert mf.dimension >= 4
@@ -289,9 +289,9 @@ def test_helly_three_colour_2d_grid() -> None:
 	grid = [np.linspace(0.0, 0.9, 4)] * 3
 
 	for cls in (
-		ChromaticAlphaMultifiltration,
-		ChromaticDelCechMultifiltration,
-		ChromaticDelRipsMultifiltration,
+		MultiparameterChromaticAlpha,
+		MultiparameterChromaticDelCech,
+		MultiparameterChromaticDelRips,
 	):
 		mf = cls(points, colours)
 		assert mf.dimension >= 3
@@ -314,8 +314,8 @@ def test_boundary_parameter_support_example() -> None:
 	points = np.array([[-1.0, 1.0, -1.0], [0.0, 0.0, 1.0]])
 	colours = [0, 0, 1]
 
-	delcech_mp = ChromaticDelCechMultifiltration(points, colours)
-	alpha_mp = ChromaticAlphaMultifiltration(points, colours)
+	delcech_mp = MultiparameterChromaticDelCech(points, colours)
+	alpha_mp = MultiparameterChromaticAlpha(points, colours)
 
 	# c lies in Vor(a, X_0) at distance 1 from a, so {a, c} enters at (1, 0).
 	assert delcech_mp.is_born([0, 2], [1.0, 0.0])
@@ -337,8 +337,8 @@ def test_boundary_parameter_support_example() -> None:
 def test_staircase_reproduces_exact_grid_membership_and_inclusion() -> None:
 	"""Staircase corners are Pareto-minimal, exact on the grid, and obey Alpha <= DelCech."""
 	points, colours = _sample_2d(seed=11, n=12)
-	alpha_mp = ChromaticAlphaMultifiltration(points, colours)
-	delcech_mp = ChromaticDelCechMultifiltration(points, colours)
+	alpha_mp = MultiparameterChromaticAlpha(points, colours)
+	delcech_mp = MultiparameterChromaticDelCech(points, colours)
 
 	g0 = np.linspace(0.0, 1.0, 15)
 	g1 = np.linspace(0.0, 1.0, 12)
@@ -372,7 +372,7 @@ def test_staircase_reproduces_exact_grid_membership_and_inclusion() -> None:
 def test_filtration_at_and_rivet_export() -> None:
 	"""filtration_at produces a valid complex matching is_born; RIVET export formats cleanly."""
 	points, colours = _sample_2d(seed=99, n=10)
-	delcech_mp = ChromaticDelCechMultifiltration(points, colours)
+	delcech_mp = MultiparameterChromaticDelCech(points, colours)
 
 	sub = delcech_mp.filtration_at([0.4, 0.5])
 	assert sub.is_filtration()
@@ -397,8 +397,8 @@ def test_multipers_homotopy_equivalence_alpha_vs_delcech() -> None:
 	points, colours = _sample_2d(seed=42, n=18)
 	grid = [np.linspace(0.0, 0.9, 20), np.linspace(0.0, 0.9, 20)]
 
-	st_a = ChromaticAlphaMultifiltration(points, colours).to_multipers(grid)
-	st_dc = ChromaticDelCechMultifiltration(points, colours).to_multipers(grid)
+	st_a = MultiparameterChromaticAlpha(points, colours).to_multipers(grid)
+	st_dc = MultiparameterChromaticDelCech(points, colours).to_multipers(grid)
 
 	sm_h_a = mp.signed_measure(mp.Slicer(st_a), degrees=[0, 1], invariant="hilbert", grid=grid)
 	sm_h_dc = mp.signed_measure(mp.Slicer(st_dc), degrees=[0, 1], invariant="hilbert", grid=grid)
@@ -417,14 +417,14 @@ def test_multipers_homotopy_equivalence_alpha_vs_delcech() -> None:
 def test_input_validation_errors() -> None:
 	"""Verify invalid inputs raise ValueError in __init__, filtration_at, and slice_along_ray."""
 	with pytest.raises(ValueError, match="Ambient dimension"):
-		ChromaticDelCechMultifiltration(np.empty((0, 3), dtype=np.float64), [0, 1, 0])
+		MultiparameterChromaticDelCech(np.empty((0, 3), dtype=np.float64), [0, 1, 0])
 
 	dup_pts = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float64)
 	with pytest.raises(ValueError, match="duplicate"):
-		ChromaticAlphaMultifiltration(dup_pts, [0, 1, 0])
+		MultiparameterChromaticAlpha(dup_pts, [0, 1, 0])
 
 	pts, cols = _sample_2d(seed=5, n=8)
-	mf = ChromaticAlphaMultifiltration(pts, cols)
+	mf = MultiparameterChromaticAlpha(pts, cols)
 	with pytest.raises(ValueError, match="non-negative"):
 		mf.filtration_at([-0.1, 0.5])
 	with pytest.raises(ValueError, match="non-negative"):
@@ -436,7 +436,7 @@ def test_scale_invariance_and_far_from_origin_2d() -> None:
 	pts_base, cols = _sample_2d(seed=17, n=14)
 	g_base = [np.linspace(0.0, 1.0, 10), np.linspace(0.0, 1.0, 9)]
 
-	for cls in (ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration):
+	for cls in (MultiparameterChromaticAlpha, MultiparameterChromaticDelCech):
 		ref_mf = cls(pts_base, cols)
 		ref_grid = ref_mf.to_multicritical_grid(g_base, as_indices=True)
 		ref_diag = ref_mf.slice_along_ray([1.0, 1.0], tol=1e-10)
@@ -465,7 +465,7 @@ def test_scale_invariance_and_far_from_origin_3d() -> None:
 	cols = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
 	g_base = [np.linspace(0.0, 1.3, 6), np.linspace(0.0, 1.3, 5)]
 
-	for cls in (ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration):
+	for cls in (MultiparameterChromaticAlpha, MultiparameterChromaticDelCech):
 		ref_mf = cls(pts_base, cols)
 		ref_grid = ref_mf.to_multicritical_grid(g_base, as_indices=True)
 
@@ -540,7 +540,7 @@ def test_overdetermined_affine_subspace_consistency() -> None:
 def test_closed_form_ray_births_non_diagonal() -> None:
 	"""Closed-form ray births (mono, DelCech bichromatic edges, Alpha aff_dim=0) match is_born."""
 	pts, cols = _sample_2d(seed=42, n=16)
-	for cls in (ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration):
+	for cls in (MultiparameterChromaticAlpha, MultiparameterChromaticDelCech):
 		mf = cls(pts, cols)
 		for q in ([1.0, 2.5], [2.0, 0.5], [0.0, 1.0]):
 			q_arr = np.asarray(q, dtype=np.float64)
@@ -563,7 +563,7 @@ def test_3d_alpha_edge_and_delcech_tet_fast_paths_match_generic() -> None:
 	g0 = np.linspace(0.0, 1.4, 11)
 	g1 = np.linspace(0.0, 1.4, 10)
 
-	alpha_mp = ChromaticAlphaMultifiltration(pts, cols)
+	alpha_mp = MultiparameterChromaticAlpha(pts, cols)
 	checked_edges = 0
 	for verts in alpha_mp.simplices_by_dim[1]:
 		if len({cols[v] for v in verts}) == 2:
@@ -573,7 +573,7 @@ def test_3d_alpha_edge_and_delcech_tet_fast_paths_match_generic() -> None:
 			checked_edges += 1
 	assert checked_edges > 0
 
-	delcech_mp = ChromaticDelCechMultifiltration(pts, cols)
+	delcech_mp = MultiparameterChromaticDelCech(pts, cols)
 	r_arr = np.linspace(0.0, 1.4, 15)
 	checked_tets = 0
 	for verts in delcech_mp.simplices_by_dim[3]:
@@ -606,7 +606,7 @@ def test_drop_axis_monotonicity_pruning_matches_brute_force() -> None:
 		[np.linspace(0.0, 1.1, 5), np.linspace(0.0, 1.1, 5), np.linspace(0.0, 1.1, 5)],
 		[np.linspace(0.1, 1.1, 5), np.linspace(0.1, 1.1, 5), np.linspace(0.1, 1.1, 5)],
 	]
-	for cls in (ChromaticAlphaMultifiltration, ChromaticDelCechMultifiltration):
+	for cls in (MultiparameterChromaticAlpha, MultiparameterChromaticDelCech):
 		mf = cls(pts, cols)
 		for axes in grids:
 			for d in (2, 3):
@@ -698,9 +698,9 @@ def test_cpp_all_engines_validation_and_thread_safety() -> None:
 	grid = [np.linspace(0.0, 1.2, 8), np.linspace(0.0, 1.2, 7)]
 
 	for cls in (
-		ChromaticAlphaMultifiltration,
-		ChromaticDelRipsMultifiltration,
-		ChromaticDelCechMultifiltration,
+		MultiparameterChromaticAlpha,
+		MultiparameterChromaticDelRips,
+		MultiparameterChromaticDelCech,
 	):
 		mf = cls(pts, raw_cols)
 		assert mf.colour_values == (10, 25)
@@ -728,7 +728,7 @@ def test_cpp_all_engines_validation_and_thread_safety() -> None:
 		# Concurrent queries on a shared C++ engine (exercises lazy polyhedron & boundary caches).
 		def _worker(
 			task_id: int,
-			engine_mf: ChromaticMultifiltration = mf,
+			engine_mf: MultiparameterChromaticFiltration = mf,
 			expected_idx: dict[tuple[int, ...], list[tuple[float, ...]] | list[tuple[int, ...]]] = (
 				ref_idx
 			),
@@ -745,7 +745,10 @@ def test_cpp_all_engines_validation_and_thread_safety() -> None:
 			assert all(pool.map(_worker, range(24)))
 
 
-def _assert_grid_matches_is_born(mf: ChromaticMultifiltration, axes: list[np.ndarray]) -> None:
+def _assert_grid_matches_is_born(
+	mf: MultiparameterChromaticFiltration,
+	axes: list[np.ndarray],
+) -> None:
 	crit = mf.to_multicritical_grid(axes, as_indices=True)
 	for dim_simplices in mf.simplices_by_dim:
 		for verts in dim_simplices:
@@ -767,9 +770,9 @@ def test_diagonal_birth_pruning_truncated_and_asymmetric_2p_grids() -> None:
 		[np.linspace(0.0, 1.35, 8), np.linspace(0.0, 0.35, 6)],
 	]
 	for cls in (
-		ChromaticAlphaMultifiltration,
-		ChromaticDelCechMultifiltration,
-		ChromaticDelRipsMultifiltration,
+		MultiparameterChromaticAlpha,
+		MultiparameterChromaticDelCech,
+		MultiparameterChromaticDelRips,
 	):
 		mf = cls(pts3, cols3)
 		for g0, g1 in grids_2p:
@@ -790,6 +793,6 @@ def test_diagonal_birth_pruning_truncated_and_asymmetric_3p_grids() -> None:
 		[np.linspace(0.0, 0.55, 5), np.linspace(0.0, 0.55, 5), np.linspace(0.0, 0.55, 5)],
 		[np.linspace(0.0, 0.45, 5), np.linspace(0.0, 0.45, 5), np.linspace(0.0, 1.25, 5)],
 	]
-	alpha_3c = ChromaticAlphaMultifiltration(pts3c, cols3c)
+	alpha_3c = MultiparameterChromaticAlpha(pts3c, cols3c)
 	for axes in grids_3p:
 		_assert_grid_matches_is_born(alpha_3c, axes)

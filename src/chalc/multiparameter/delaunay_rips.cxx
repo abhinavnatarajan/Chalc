@@ -1,12 +1,12 @@
 #include <algorithm>
 #include <bit>
-#include <chalc/multifiltration/delaunay_rips.h>
+#include <chalc/multiparameter/delaunay_rips.h>
 #include <utility>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 DelRipsEngine::DelRipsEngine(Eigen::MatrixXd points, std::vector<Colour> colours) :
-	ChromaticMultifiltrationBase(std::move(points), std::move(colours)) {
+	ChromaticMultifiltrationBase(std::move(points), std::move(colours), BaseComplexKind::Delaunay) {
 	if (dimension() >= 1) {
 		const Index num_edges = base_complex_.size_in_dimension(1);
 		edge_lengths_.resize(num_edges);
@@ -38,9 +38,7 @@ auto DelRipsEngine::get_mono_radius(
 		for (size_t j = i + 1; j < verts.size(); ++j) {
 			const double edge_len =
 				(point_u - points_.col(static_cast<Eigen::Index>(verts[j]))).norm();
-			if (edge_len > max_edge_len) {
-				max_edge_len = edge_len;
-			}
+			max_edge_len = std::max(edge_len, max_edge_len);
 		}
 	}
 	return 0.5 * max_edge_len;
@@ -78,15 +76,15 @@ auto DelRipsEngine::ray_birth_interior(
 	const Index                              id,
 	const std::span<const Index>             verts,
 	const Eigen::Ref<const Eigen::VectorXd>& ray_dir,
-	const double                             t_bound,
-	const double                             lo_bound,
-	const bool                               expand,
-	const double                             tol
+	const double                             upper_ray_param,
+	const double                             lower_ray_param,
+	const bool                               expand_upper_bound,
+	const double                             ray_param_tol
 ) const -> std::optional<double> {
-	(void)tol;
+	(void)ray_param_tol;
 	// Exact closed-form birth along r(t) = t * ray_dir:
 	//     t*(sigma) = max_{u < v in sigma} ||x_u - x_v||_2 / (q_{mu(u)} + q_{mu(v)}).
-	double birth_time = std::max(0.0, lo_bound);
+	double birth_time = std::max(0.0, lower_ray_param);
 	if (dim == 1) {
 		const double speed_sum = ray_dir[colours_[verts[0]]] + ray_dir[colours_[verts[1]]];
 		birth_time             = std::max(birth_time, edge_lengths_[id] / speed_sum);
@@ -100,13 +98,11 @@ auto DelRipsEngine::ray_birth_interior(
 				const double pair_dist =
 					(point_u - points_.col(static_cast<Eigen::Index>(vert_v))).norm();
 				const double edge_birth = pair_dist / (speed_u + ray_dir[colours_[vert_v]]);
-				if (edge_birth > birth_time) {
-					birth_time = edge_birth;
-				}
+				birth_time              = std::max(edge_birth, birth_time);
 			}
 		}
 	}
-	if (!expand && birth_time > t_bound * (1.0 + GEOM_TOL)) {
+	if (!expand_upper_bound && birth_time > upper_ray_param * (1.0 + GEOM_TOL)) {
 		return std::nullopt;
 	}
 	return birth_time;
@@ -134,4 +130,4 @@ auto DelRipsEngine::grid_corners_pair(
 	return grid_corners_pair_generic(dim, id, verts, col_0, col_1, axis_0, axis_1);
 }
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter

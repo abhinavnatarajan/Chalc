@@ -118,14 +118,13 @@ auto validate_and_sort_verts(
 	if (n - 1 > static_cast<size_t>(self.max_dimension())) {
 		throw invalid_argument("Vertex sequence is too long.");
 	}
-	Index* out_ptr = stack_buf.data();
 	if (n > PY_VERTS_STACK_CAP) {
 		heap_buf.resize(n);
-		out_ptr = heap_buf.data();
 	}
-	const span<Index> out(out_ptr, n);
-	const Index       num_verts = self.num_vertices();
-	size_t            i         = 0;
+	const span<Index> out =
+		heap_buf.empty() ? span<Index>{stack_buf}.first(n) : span<Index>{heap_buf};
+	const Index num_verts = self.num_vertices();
+	size_t      i         = 0;
 	for (const py::handle item: verts) {
 		if (i >= n) {
 			throw runtime_error("Vertex sequence changed size during iteration.");
@@ -163,13 +162,12 @@ auto has_simplex_py_verts(const Filtration& self, const PyVertexSequence& verts_
 	}
 	std::array<int64_t, PY_VERTS_STACK_CAP> sorted_stack{};
 	vector<int64_t>                         sorted_heap;
-	int64_t*                                sorted_ptr = sorted_stack.data();
 	if (n > PY_VERTS_STACK_CAP) {
 		sorted_heap.resize(n);
-		sorted_ptr = sorted_heap.data();
 	}
-	const span<int64_t> sorted_verts(sorted_ptr, n);
-	size_t              i = 0;
+	const span<int64_t> sorted_verts =
+		sorted_heap.empty() ? span<int64_t>{sorted_stack}.first(n) : span<int64_t>{sorted_heap};
+	size_t i = 0;
 	for (const py::handle item: verts) {
 		if (i >= n) {
 			throw runtime_error("Vertex sequence changed size during iteration.");
@@ -193,12 +191,11 @@ auto has_simplex_py_verts(const Filtration& self, const PyVertexSequence& verts_
 
 	std::array<Index, PY_VERTS_STACK_CAP> idx_stack{};
 	vector<Index>                         idx_heap;
-	Index*                                idx_ptr = idx_stack.data();
 	if (n > PY_VERTS_STACK_CAP) {
 		idx_heap.resize(n);
-		idx_ptr = idx_heap.data();
 	}
-	const span<Index> idx_verts(idx_ptr, n);
+	const span<Index> idx_verts =
+		idx_heap.empty() ? span<Index>{idx_stack}.first(n) : span<Index>{idx_heap};
 	for (size_t j = 0; j < n; ++j) {
 		// Safe: 0 <= sorted_verts[j] < self.num_vertices() < INVALID_IDX.
 		idx_verts[j] = static_cast<Index>(sorted_verts[j]);

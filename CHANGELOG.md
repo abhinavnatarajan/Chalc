@@ -14,6 +14,9 @@ Changes since 16.0.0.
 - Validate raw colour labels before canonicalisation across all chromatic
   builders (`delaunay`, `alpha`, `delaunay_cech`, `delaunay_rips`), raising
   `ValueError` if any label is outside `[0, MaxColoursChromatic)`.
+- Reject duplicate spatial coordinates across all chromatic builders
+  (`delaunay`, `alpha`, `delaunay_cech`, `delaunay_rips`,
+  `intersect_with_cech`), raising `ValueError`.
 - C++ API:
   - Change colour array parameters on `chalc::delaunay`, `alpha`,
     `delaunay_cech`, `delaunay_rips` (and their `*_parallel` variants) from
@@ -30,6 +33,21 @@ Changes since 16.0.0.
 
 ### Added
 
+- **Multiparameter chromatic filtrations (`chalc.multiparameter`)**: Add
+  `MultiparameterChromaticFiltration` (base class),
+  `MultiparameterChromaticAlpha`, `MultiparameterChromaticDelCech`, and
+  `MultiparameterChromaticDelRips`, backed by C++23 engines and NLopt
+  (`LD_SLSQP`) in `chalc.multiparameter._core` (zero `scipy` dependency):
+  - Exact continuous parameter queries (`is_born`, `filtration_at`) and
+    1-parameter ray slicing (`slice_along_ray`).
+  - Finite grid discretization into Pareto-minimal critical birth grades
+    (`to_multicritical_grid`), with direct export to `multipers`
+    (`to_multipers`, `kcritical=True`) and RIVET (`to_rivet_bifiltration`).
+- Expose `chalc.chromatic.intersect_with_cech(filtration, points, *, max_num_threads=None, exact_precision=False)`
+  to populate 1-parameter Čech filtration values in-place on an existing
+  `Filtration` (unified with `delaunay_cech`).
+- Add shared header-only C++ geometry module `src/chalc/geometry/`
+  (`linear_algebra.h`, `cech_geometry.h`, `alpha_geometry.h`).
 - Expose `Filtration.size_in_dimension(dim)` and lazy
   `Filtration.simplices_in_dimension(dim)` (`Iterator[Simplex]`) in Python so
   callers can inspect or iterate over a single dimension without materialising
@@ -39,6 +57,9 @@ Changes since 16.0.0.
   `Filtration::find_simplex_sorted_unchecked`,
   `Filtration::add_simplex_sorted_unchecked`, and dimension-range
   `simplices_begin(start_dim, end_dim)` / `simplices_end(end_dim)`.
+- Accept arbitrary Python sequences (`py::sequence`) with overflow checks for
+  simplex vertex inputs in `Filtration` (`has_simplex`, `get_simplex`,
+  `add_simplex`).
 
 ### Performance
 
@@ -72,10 +93,33 @@ Changes since 16.0.0.
   `alpha_simplex_double`, iterate active colours via bitmask `countr_zero`,
   traverse external coface vertices directly via `for_each_cofacet_vertex`, and
   skip TBB `task_arena` creation below small-input thresholds.
-- **`ConstrainedMiniball` submodule (`cb85e69`)**: Add closed-form rank-1 and
+- **Shared closed-form geometry fast paths (`src/chalc/geometry/`)**: Add
+  certified stack-allocated double-precision closed-form solvers (with exact
+  arithmetic fallback) for 3- and 4-point minimum enclosing balls
+  (`cech_geometry.h`), low-dimensional 1-parameter constrained miniballs
+  (`alpha_geometry.h`), closed-form affine subspace solves
+  (`solve_affine_subspace_closed_form`), and squared-distance 2D circle
+  intersections (`for_each_circle_intersection_2d`).
+- **Multiparameter C++ engine optimizations**: Convex squared-slack NLopt
+  `LD_SLSQP` formulation with local $O(1)$ rescaling and pairwise/centroid
+  pre-checks; bottom-up Helly's theorem for $\dim \sigma > d$; closed-form
+  singleton-colour Delaunay–Čech curves (2-ball, 3-ball, and precomputed 3D
+  `(3, 1)` sweeps); unified `BaseComplexKind` single-pass construction;
+  compact `std::variant` lazy `AlphaPolyhedron` cache with lock-free
+  acquire/release atomic reads; 2D active-halfplane pruning; 3D Alpha `(1, 1)`
+  edge cutoffs, segment fast path, and warm-starting; 1-parameter diagonal
+  birth time $t^*(\sigma)$ pruning and bracket tightening; grid dimension drop
+  ($s \to s - 1$) with monotonicity and `zero_frontier` pruning; lazy cached
+  $(n, s)$ Voronoi boundary distance matrix; stack-allocated `GridTuple` and
+  lexicographic Pareto filtering; and flag-complex reduction for
+  `MultiparameterChromaticDelRips`.
+- **`ConstrainedMiniball` submodule (`1275bcc`)**: Add closed-form rank-1 and
   well-conditioned rank-2 fast paths in `solve_min_norm_double` and
-  `solve_intermediate_exact`, and pass `points`, `A`, and `b` by value with
-  move semantics.
+  `solve_intermediate_exact`, pass `points`, `A`, and `b` by value with move
+  semantics, and replace per-call `std::random_device()` with a
+  `thread_local std::mt19937_64` in the exact solver path (eliminating
+  cross-core hardware `RDRAND` serialization and speeding up multi-threaded
+  exact-precision `alpha` and `delaunay_cech` by 3×–13×).
 
 ### Fixed
 
@@ -84,16 +128,28 @@ Changes since 16.0.0.
 - Fix `check_and_recompute_inverted_cech_simplex` to cap recomputed values
   against cofacets only when `p < solve_max_dim`, avoiding comparison against
   unpopulated higher-dimensional slots before Helly propagation.
+- Remove scale-breaking additive padding (`+ 1e-15`, `SCALE_ABS_PAD`, and
+  `scale_floor`) from `alpha_simplex_double` and `chalc::geometry`, replacing
+  it with scale-invariant relative enclosure checks across all colour classes
+  (including singletons) and unifying `UNIT_SYSTEM_DET_TOL = 1e-6` with
+  `GRAM_DET_TOL = UNIT_SYSTEM_DET_TOL * UNIT_SYSTEM_DET_TOL` (`1e-12`).
+- Break Python cyclic imports in `chalc.multiparameter` by extracting `base.py`
+  so Sphinx AutoAPI resolves all imports with zero warnings.
 
 ### Documentation and development
 
-- Update `docs/source/thread_safety.rst` and regenerate `.pyi` stubs
-  (`src/chalc/chromatic.pyi`, `src/chalc/filtration.pyi`) for `np.uint8` colour
-  arrays, `size_in_dimension`, `simplices_in_dimension`, and Python handle
-  lifetime.
-- Expand tests for invalid raw colour labels (`>= 16`), contiguous and strided
-  `np.uint8` colour arrays, `size_in_dimension`, and `simplices_in_dimension`
-  (including concurrent free-threaded reads).
+- Update `docs/source/index.rst` and `docs/source/thread_safety.rst`, and
+  regenerate `.pyi` stubs (`src/chalc/chromatic.pyi`,
+  `src/chalc/filtration.pyi`, `src/chalc/multiparameter/_core.pyi`).
+- Add `[tool.uv] cache-keys` in `pyproject.toml`, expand `Makefile` (`stubs`
+  now includes `chalc.multiparameter._core` and `clean` removes stubs, docs,
+  wheels/builds, CMake cache, and the `.venv` editable install), and refine
+  `.clang-tidy` checks.
+- Add comprehensive multiparameter tests in `tests/test_multiparameter.py`
+  (including 4D/4-colour and free-threaded concurrency tests), and expand
+  `tests/test_chromatic.py` / `tests/test_filtration.py` for invalid raw colour
+  labels, duplicate points, `np.uint8` colour arrays, `size_in_dimension`, and
+  `simplices_in_dimension`.
 
 ## 16.0.0
 

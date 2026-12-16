@@ -18,7 +18,6 @@ using std::out_of_range;
 using std::pair;
 using std::popcount;
 using std::ranges::adjacent_find;
-using std::ranges::is_sorted;
 using std::ranges::sort;
 using std::runtime_error;
 using std::span;
@@ -59,25 +58,21 @@ auto Filtration::colours_to_vector(Colours mask) -> vector<Colour> {
 	return result;
 }
 
-void Filtration::vertex_idxs_into(
-	const Index      dim,
-	Index            simplex_idx,
-	std::span<Index> out
-) const noexcept {
+void Filtration::vertex_idxs_into(const Index dim, Index idx, std::span<Index> out) const noexcept {
 	// Walk parent_idx links backward from dim down to 0, filling `out` right-to-left
 	// in ascending vertex order without recursion or heap allocation.
 	for (Index d = dim; d > 0; --d) {
 		const auto& link =
-			storage_by_dim_[static_cast<size_t>(d)].trie_links[static_cast<size_t>(simplex_idx)];
+			storage_by_dim_[static_cast<size_t>(d)].trie_links[static_cast<size_t>(idx)];
 		out[static_cast<size_t>(d)] = link.max_vertex;
-		simplex_idx                 = link.parent_idx;
+		idx                         = link.parent_idx;
 	}
-	out[0] = storage_by_dim_[0].trie_links[static_cast<size_t>(simplex_idx)].max_vertex;
+	out[0] = storage_by_dim_[0].trie_links[static_cast<size_t>(idx)].max_vertex;
 }
 
-auto Filtration::vertex_idxs_at(const Index dim, const Index simplex_idx) const -> vector<Index> {
+auto Filtration::vertex_idxs_at(const Index dim, const Index idx) const -> vector<Index> {
 	vector<Index> result(static_cast<size_t>(dim) + 1);
-	vertex_idxs_into(dim, simplex_idx, result);
+	vertex_idxs_into(dim, idx, result);
 	return result;
 }
 
@@ -213,23 +208,24 @@ auto Filtration::find_simplex_sorted_unchecked(const span<const Index> verts) co
 	assert(adjacent_find(verts) == verts.end());
 	assert(verts.back() < num_vertices_);
 	// Safe: verts are validated to be in [0, num_vertices_ - 1] and num_vertices_ < INVALID_IDX.
-	Index id = verts[0];
+	Index idx = verts[0];
 	for (const size_t d: iota(size_t{1}, verts.size())) {
 		const auto& map = storage_by_dim_[d].trie_map;
-		const auto  it  = map.find(pack_trie_key(id, verts[d]));
+		const auto  it  = map.find(pack_trie_key(idx, verts[d]));
 		if (it == map.end()) {
 			return INVALID_IDX;
 		}
-		id = it->second;
+		idx = it->second;
 	}
-	return id;
+	return idx;
 }
 
-auto Filtration::has_simplex(const Index dim, const Index idx) const -> bool {
+auto Filtration::has_simplex(const Index dim, const Index simplex_idx) const -> bool {
 	if (dim > max_dimension_) {
 		return false;
 	}
-	return static_cast<size_t>(idx) < storage_by_dim_[static_cast<size_t>(dim)].filt_values.size();
+	return static_cast<size_t>(simplex_idx) <
+	       storage_by_dim_[static_cast<size_t>(dim)].filt_values.size();
 }
 
 auto Filtration::has_simplex(const vector<Index>& verts) const -> bool {
@@ -260,11 +256,11 @@ auto Filtration::get_simplex(const Index dim, const Index idx) -> Filtration::Si
 
 auto Filtration::get_simplex(const vector<Index>& verts) -> Filtration::Simplex {
 	auto        verts_sorted = validated_vertex_sequence(verts);
-	const Index id           = find_simplex_sorted_unchecked(verts_sorted);
-	if (id == INVALID_IDX) {
+	const Index idx          = find_simplex_sorted_unchecked(verts_sorted);
+	if (idx == INVALID_IDX) {
 		throw out_of_range("Simplex not found in filtration.");
 	}
-	return simplex_unchecked(static_cast<Index>(verts_sorted.size() - 1), id);
+	return simplex_unchecked(static_cast<Index>(verts_sorted.size() - 1), idx);
 }
 
 auto Filtration::add_simplex_unchecked(
@@ -280,12 +276,12 @@ auto Filtration::add_simplex_unchecked(
 	const auto dim = static_cast<Index>(verts.size() - 1);
 	if (dim == 0) {
 		// Safe: vertex indices are in [0, num_vertices_ - 1] < INVALID_IDX.
-		const Index id = verts[0];
+		const Index idx = verts[0];
 		if (update_existing) {
-			Value& val = storage_by_dim_[0].filt_values[static_cast<size_t>(id)];
+			Value& val = storage_by_dim_[0].filt_values[static_cast<size_t>(idx)];
 			val        = min(max(filt_value, 0.0), val);
 		}
-		return {id, false};
+		return {idx, false};
 	}
 
 	// Walk the hash-trie along sorted prefixes (v_0), (v_0, v_1), ..., (v_0, ..., v_d).
@@ -307,19 +303,19 @@ auto Filtration::add_simplex_unchecked(
 	vector<Index>                facet_verts_heap;
 	vector<Index>                facet_idxs_heap;
 
-	Index* facet_verts_ptr = facet_verts_stack.data();
-	Index* facet_idxs_ptr  = facet_idxs_stack.data();
 	if (static_cast<size_t>(dim) > STACK_CAP) {
 		facet_verts_heap.resize(static_cast<size_t>(dim));
-		facet_verts_ptr = facet_verts_heap.data();
 	}
 	if (verts.size() > STACK_CAP) {
 		facet_idxs_heap.resize(verts.size());
-		facet_idxs_ptr = facet_idxs_heap.data();
 	}
 
-	const span<Index> facet_verts(facet_verts_ptr, static_cast<size_t>(dim));
-	const span<Index> facet_ids(facet_idxs_ptr, verts.size());
+	const span<Index> facet_verts =
+		facet_verts_heap.empty() ? span<Index>{facet_verts_stack}.first(static_cast<size_t>(dim))
+		                         : span<Index>{facet_verts_heap};
+	const span<Index> facet_ids = facet_idxs_heap.empty()
+	                                  ? span<Index>{facet_idxs_stack}.first(verts.size())
+	                                  : span<Index>{facet_idxs_heap};
 	for (const size_t i: iota(size_t{0}, verts.size())) {
 		const auto out_it =
 			copy(verts.begin(), verts.begin() + static_cast<ptrdiff_t>(i), facet_verts.begin());
@@ -431,19 +427,19 @@ void Filtration::propagate_filt_values_down(const Index start_dim) noexcept {
 	}
 }
 
-void Filtration::propagate_filt_values_down(const Index dim, const Index simplex_idx) {
+void Filtration::propagate_filt_values_down(const Index dim, const Index idx) {
 	if (dim <= 1 || dim > cur_dim_) {
 		return;
 	}
 	const Value target_val =
-		storage_by_dim_[static_cast<size_t>(dim)].filt_values[static_cast<size_t>(simplex_idx)];
+		storage_by_dim_[static_cast<size_t>(dim)].filt_values[static_cast<size_t>(idx)];
 
 	// Propagate target_val downward breadth-first, processing one dimension at a time for
 	// cache locality over storage_by_dim_[p - 1].filt_values. Because every lowered face is
 	// clamped to the same target_val, testing (facet_val > target_val) guarantees that a
 	// shared face is lowered and enqueued into next_level at most once without an extra
 	// visited set.
-	vector<Index> current_level{simplex_idx};
+	vector<Index> current_level{idx};
 	vector<Index> next_level;
 	for (auto p = static_cast<size_t>(dim); p >= 2 && !current_level.empty(); --p) {
 		auto& lower_values = storage_by_dim_[p - 1].filt_values;
@@ -531,14 +527,14 @@ auto Filtration::boundary_matrix(std::optional<Index> max_dimension) const
 		const auto& prev_dim_ranks = lex_rank[p - 1];
 		dim_keys.clear();
 		dim_keys.reserve(cur_links.size());
-		Index id = 0;
+		Index idx = 0;
 		for (const auto& link: cur_links) {
 			dim_keys.emplace_back(
 				pack_trie_key(
 					prev_dim_ranks[static_cast<size_t>(link.parent_idx)],
 					link.max_vertex
 				),
-				id++
+				idx++
 			);
 		}
 		sort(dim_keys, [](const auto& a, const auto& b) noexcept -> bool {
@@ -556,7 +552,7 @@ auto Filtration::boundary_matrix(std::optional<Index> max_dimension) const
 		Value filt_value;
 		Index dim;
 		Index lex_rank;
-		Index id;
+		Index idx;
 	};
 
 	vector<SortEntry> sorted;
@@ -564,17 +560,17 @@ auto Filtration::boundary_matrix(std::optional<Index> max_dimension) const
 	for (const size_t p: std::views::iota(size_t{0}, static_cast<size_t>(maxdim) + 1)) {
 		const auto& values = storage_by_dim_[p].filt_values;
 		const auto& ranks  = lex_rank[p];
-		Index       id     = 0;
+		Index       idx    = 0;
 		for (const Value val: values) {
 			sorted.push_back(
 				SortEntry{
 					.filt_value = val,
 					.dim        = static_cast<Index>(p),
-					.lex_rank   = ranks[static_cast<size_t>(id)],
-					.id         = id,
+					.lex_rank   = ranks[static_cast<size_t>(idx)],
+					.idx        = idx,
 				}
 			);
-			++id;
+			++idx;
 		}
 	}
 	// Primary key: filtration time, then dimension, then ascending lexicographic vertex order.
@@ -598,15 +594,15 @@ auto Filtration::boundary_matrix(std::optional<Index> max_dimension) const
 	result.reserve(length_return);
 	size_t sorted_idx = 0;
 	for (const auto& entry: sorted) {
-		const auto dim      = static_cast<size_t>(entry.dim);
-		const auto id       = static_cast<size_t>(entry.id);
-		sorted_pos[dim][id] = sorted_idx++;
+		const auto dim       = static_cast<size_t>(entry.dim);
+		const auto idx       = static_cast<size_t>(entry.idx);
+		sorted_pos[dim][idx] = sorted_idx++;
 
 		vector<size_t> facet_idxs;
 		if (dim > 0) {
 			const auto& prev_pos = sorted_pos[dim - 1];
 			facet_idxs.reserve(dim + 1);
-			for (const Index fid: facets_of(dim, entry.id)) {
+			for (const Index fid: facets_of(dim, entry.idx)) {
 				facet_idxs.push_back(prev_pos[static_cast<size_t>(fid)]);
 			}
 			sort(facet_idxs);
@@ -615,9 +611,9 @@ auto Filtration::boundary_matrix(std::optional<Index> max_dimension) const
 		const auto& dim_storage = storage_by_dim_[dim];
 		result.emplace_back(
 			std::move(facet_idxs),
-			entry.id,
-			dim_storage.filt_values[id],
-			colours_to_vector(dim_storage.colours[id])
+			entry.idx,
+			dim_storage.filt_values[idx],
+			colours_to_vector(dim_storage.colours[idx])
 		);
 	}
 	return result;
@@ -647,7 +643,7 @@ auto Filtration::complete_complex(const Index n, const Index k) -> Filtration {
 			throw runtime_error("Cofacet pool exceeds size_t capacity.");
 		}
 		result.reserve_dim(static_cast<Index>(d), count);
-		prev_storage.cofacet_pool.reserve(prev_storage.cofacet_pool.size() + count * (d + 1));
+		prev_storage.cofacet_pool.reserve(prev_storage.cofacet_pool.size() + (count * (d + 1)));
 
 		verts.resize(d + 1);
 		std::ranges::iota(verts.begin(), verts.end(), Index{0});
@@ -670,8 +666,8 @@ auto Filtration::complete_complex(const Index n, const Index k) -> Filtration {
 				}
 			}
 
-			const auto  new_id     = static_cast<Index>(cur_storage.filt_values.size());
-			const Index parent_id  = facet_ids.back();
+			const auto  new_idx    = static_cast<Index>(cur_storage.filt_values.size());
+			const Index parent_idx = facet_ids.back();
 			const Index max_vertex = verts.back();
 
 			for (const size_t i: iota(size_t{0}, d + 1)) {
@@ -679,7 +675,7 @@ auto Filtration::complete_complex(const Index n, const Index k) -> Filtration {
 				const size_t node_idx = prev_storage.cofacet_pool.size();
 				prev_storage.cofacet_pool.push_back(
 					CofacetNode{
-						.storage_idx = new_id,
+						.storage_idx = new_idx,
 						.ext_vertex  = verts[i],
 						.next        = prev_storage.first_cofacet[fid_sz],
 					}
@@ -690,12 +686,12 @@ auto Filtration::complete_complex(const Index n, const Index k) -> Filtration {
 			cur_storage.filt_values.push_back(0.0);
 			cur_storage.colours.push_back(default_colour);
 			cur_storage.trie_links.push_back(
-				TrieLink{.parent_idx = parent_id, .max_vertex = max_vertex}
+				TrieLink{.parent_idx = parent_idx, .max_vertex = max_vertex}
 			);
 			cur_storage.first_cofacet.push_back(INVALID_NODE);
 			cur_storage.facet_idxs
 				.insert(cur_storage.facet_idxs.end(), facet_ids.begin(), facet_ids.end());
-			cur_storage.trie_map.emplace(pack_trie_key(parent_id, max_vertex), new_id);
+			cur_storage.trie_map.emplace(pack_trie_key(parent_idx, max_vertex), new_idx);
 
 			// Advance `verts` to next (d + 1)-subset in lexicographic order.
 			size_t idx = d + 1;

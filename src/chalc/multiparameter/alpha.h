@@ -3,7 +3,7 @@
 #include <Eigen/Core>
 #include <atomic>
 #include <chalc/geometry/alpha_geometry.h>
-#include <chalc/multifiltration/base.h>
+#include <chalc/multiparameter/base.h>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -11,7 +11,7 @@
 #include <variant>
 #include <vector>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 // Relative tolerance for 2D halfplane feasibility, boundary tightness, and
 // vertex deduplication in `intersect_halfplanes_2d`.
@@ -204,14 +204,18 @@ struct AlphaPolyhedron {
 
 // C++ engine for the multiparameter chromatic alpha filtration.
 //
-// Calls `chalc::alpha_parallel<DOUBLE>` once during construction to obtain the
-// chromatic Delaunay complex Del(X, mu), exact 1-parameter diagonal birth times
-// t*(sigma) for every simplex, monochromatic alpha birth radii, and the
-// same-colour Voronoi adjacency graph (monochromatic edges of Del(X, mu)).
+// Populates `base_complex_` via `chalc::alpha_parallel<DOUBLE>` once during
+// construction (BaseComplexKind::Alpha) to obtain the chromatic Delaunay
+// complex Del(X, mu), exact 1-parameter diagonal birth times t*(sigma) for
+// every simplex, monochromatic alpha birth radii directly on `base_complex_`,
+// and the same-colour Voronoi adjacency graph (monochromatic edges of Del(X, mu)).
 // Anchor-shifted `AlphaPolyhedron` objects are built lazily on first access per
 // simplex and stored in a thread-safe arena with lock-free acquire/release reads.
 class AlphaEngine final : public ChromaticMultifiltrationBase {
   public:
+	// Construct the multiparameter chromatic alpha engine from a (d x n) point
+	// cloud and canonical colour labels, building `alpha_parallel<DOUBLE>` once
+	// and extracting the same-colour Voronoi adjacency graph.
 	AlphaEngine(Eigen::MatrixXd points, std::vector<Colour> colours);
 
 	// Diagnostic helper returning the intrinsic affine dimension of P(simplex),
@@ -220,6 +224,8 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 	auto poly_aff_dim_for_verts(std::span<const int64_t> simplex) const -> int;
 
   protected:
+	// Interior membership test checking whether P(sigma) intersects the closed
+	// balls D(x_v, r_{mu(v)}). Precondition: `verts == verts_of(dim, id)`.
 	[[nodiscard]]
 	auto is_born_interior(
 		Index                                    dim,
@@ -228,10 +234,14 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		const Eigen::Ref<const Eigen::VectorXd>& radii
 	) const -> bool override;
 
+	// Return the precomputed 1-parameter alpha radius from `base_complex_` if
+	// simplex `(dim, id)` is monochromatic (`dim >= 1`), or std::nullopt otherwise.
 	[[nodiscard]]
 	auto get_mono_radius(Index dim, Index id, std::span<const Index> verts) const
 		-> std::optional<double> override;
 
+	// Return the exact 1-parameter diagonal alpha birth time t*(sigma) stored on
+	// `base_complex_` (0.0 for vertices, `base_complex_.value_at(dim, id)` for dim >= 1).
 	[[nodiscard]]
 	auto diagonal_birth_time(Index dim, Index id) const noexcept -> std::optional<double> override {
 		if (dim == 0) {
@@ -240,6 +250,10 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		return base_complex_.value_at(dim, id);
 	}
 
+	// Exact closed-form interior ray birth for monochromatic simplices and
+	// zero-dimensional polyhedra (`aff_dim == 0`); returns std::nullopt otherwise
+	// so `ray_birth_interior` bisects using `is_born_poly`.
+	// Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto closed_form_ray_birth_interior(
 		Index                                    dim,
@@ -248,6 +262,10 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		const Eigen::Ref<const Eigen::VectorXd>& ray_dir
 	) const -> std::optional<double> override;
 
+	// Pick the present colour with the longest grid axis to eliminate during
+	// s >= 3 grid discretization (for chromatic alpha, every present colour has
+	// a single representative distance on P(sigma)).
+	// Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto pick_drop_colour(
 		Index                               dim,
@@ -257,6 +275,10 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		const std::vector<Eigen::VectorXd>& axes
 	) const -> std::optional<Colour> override;
 
+	// Compute the exact minimum birth radius on `target_col` given strictly
+	// positive radii for all other present colours via `PointPolyData`,
+	// `LinePolyData`, `PlanePolyData`, or NLopt SLSQP projection (`GeneralPolyData`).
+	// Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto min_radius_for_colour(
 		Index                                      dim,
@@ -266,6 +288,9 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		const std::array<double, MAX_NUM_COLOURS>& other_radii
 	) const -> std::optional<double> override;
 
+	// Specialized 2-colour grid sweeps dispatching by `AlphaPolyhedron` payload
+	// (`PointPolyData`, `LinePolyData`, `PlanePolyData` KKT curve, or 3D edge SLSQP).
+	// Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto grid_corners_pair(
 		Index                                    dim,
@@ -291,6 +316,7 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 
 	// Return the cached `AlphaPolyhedron` for `(dim, id)`, building and
 	// publishing it thread-safely on first access.
+	// Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto get_poly(Index dim, Index id, std::span<const Index> verts) const
 		-> const AlphaPolyhedron&;
@@ -347,10 +373,6 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 		double                                   diagonal_birth
 	) const -> std::vector<GridTuple>;
 
-	// Monochromatic 1-parameter alpha birth radii indexed as [dim][dense_id]
-	// (NaN for polychromatic simplices).
-	std::vector<std::vector<double>> mono_radius_by_dim_;
-
 	// Same-colour Voronoi adjacency graph: `voronoi_neighbors_[v]` lists all
 	// vertices of colour `colours_[v]` connected to `v` by a monochromatic edge
 	// in `base_complex_`.
@@ -362,4 +384,4 @@ class AlphaEngine final : public ChromaticMultifiltrationBase {
 	mutable std::vector<std::unique_ptr<AlphaPolyhedron>>               poly_arena_;
 };
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter

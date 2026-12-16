@@ -1,15 +1,21 @@
-Checks:
-  [
-    modernize*,
+Checks: [
+    boost*,
     bugprone*,
-    -bugprone-easily-swappable-parameters,
-    performance*,
-    portability*,
-    cppcoreguidelines*,
-    -cppcoreguidelines-avoid-magic-numbers,
     clang-analyzer*,
     concurrency*,
-    misc*,
-    -misc-no-recursion,
+    cppcoreguidelines*,
     google*,
+    misc*,
+    modernize*,
+    performance*,
+    portability*,
+    readability*,
+    # Exclusions should go at the end for correct priority
+    -bugprone-easily-swappable-parameters,
+    -cppcoreguidelines-pro-bounds-constant-array-index,
+    -misc-no-recursion,
+    -misc-non-private-member-variables-in-classes,
+    -readability-identifier-length,
   ]
+CheckOptions:
+  cppcoreguidelines-pro-type-member-init.IgnoreArrays: true

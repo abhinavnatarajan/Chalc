@@ -2,16 +2,15 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <chalc/chromatic/chromatic.h>
 #include <chalc/geometry/linear_algebra.h>
-#include <chalc/multifiltration/_solver.h>
-#include <chalc/multifiltration/alpha.h>
+#include <chalc/multiparameter/_solver.h>
+#include <chalc/multiparameter/alpha.h>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <utility>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 namespace {
 
@@ -19,17 +18,6 @@ namespace {
 template <typename... Ts> struct Overloaded : Ts... {
 	using Ts::operator()...;
 };
-
-// Validate input point cloud and colours, then compute the 1-parameter
-// chromatic alpha filtration once in parallel. AlphaEngine reuses this single
-// Filtration for Del(X, mu), diagonal birth times t*(sigma), monochromatic
-// alpha radii, and the same-colour Voronoi adjacency graph.
-[[nodiscard]]
-auto build_alpha_base_complex(const Eigen::MatrixXd& points, const std::vector<Colour>& colours)
-	-> Filtration {
-	validate_point_cloud_and_colours(points, colours);
-	return chalc::alpha_parallel<ArithmeticPrecision::DOUBLE>(points, colours);
-}
 
 // Clip the parameterized line y(s) = line_origin + s * line_dir (with unit
 // direction `line_dir`) against the linear inequalities `ineq_a * y <= ineq_b`.
@@ -144,7 +132,7 @@ auto clip_segment_to_balls_nd(
 		 max_radius,
 		 MIN_SCALE}
 	);
-	if (s_min > s_max + GEOM_TOL * s_scale) {
+	if (s_min > s_max + (GEOM_TOL * s_scale)) {
 		return std::nullopt;
 	}
 
@@ -153,7 +141,7 @@ auto clip_segment_to_balls_nd(
 	for (Eigen::Index k = 0; k < ball_centers.cols(); ++k) {
 		const Eigen::VectorXd delta     = line_origin - ball_centers.col(k);
 		const double          proj      = delta.dot(line_dir);
-		const double          d_perp_sq = std::max(0.0, delta.squaredNorm() - proj * proj);
+		const double          d_perp_sq = std::max(0.0, delta.squaredNorm() - (proj * proj));
 		const double          radius_sq = ball_radii[k] * ball_radii[k];
 		const double          disc      = radius_sq - d_perp_sq;
 		if (disc < -GEOM_TOL * std::max(radius_sq, d_perp_sq)) {
@@ -167,7 +155,7 @@ auto clip_segment_to_balls_nd(
 			 std::isfinite(hi_s) ? std::abs(hi_s) : 0.0,
 			 s_scale}
 		);
-		if (lo_s > hi_s + GEOM_TOL * cur_scale) {
+		if (lo_s > hi_s + (GEOM_TOL * cur_scale)) {
 			return std::nullopt;
 		}
 	}
@@ -204,14 +192,15 @@ auto alpha_segment_dist_nd(
 		 delta_target.norm(),
 		 MIN_SCALE}
 	);
-	if (s_min > s_max + GEOM_TOL * s_scale) {
+	if (s_min > s_max + (GEOM_TOL * s_scale)) {
 		return result;
 	}
 
-	const double proj_ball        = delta_ball.dot(line_dir);
-	const double d_ball_perp_sq   = std::max(0.0, delta_ball.squaredNorm() - proj_ball * proj_ball);
-	const double s_target         = -delta_target.dot(line_dir);
-	const double d_target_perp_sq = std::max(0.0, delta_target.squaredNorm() - s_target * s_target);
+	const double proj_ball      = delta_ball.dot(line_dir);
+	const double d_ball_perp_sq = std::max(0.0, delta_ball.squaredNorm() - (proj_ball * proj_ball));
+	const double s_target       = -delta_target.dot(line_dir);
+	const double d_target_perp_sq =
+		std::max(0.0, delta_target.squaredNorm() - (s_target * s_target));
 
 	for (Eigen::Index i = 0; i < num_samples; ++i) {
 		const double radius = ball_radii[i];
@@ -227,12 +216,12 @@ auto alpha_segment_dist_nd(
 		const double lo_s       = std::max(s_min, -proj_ball - half_chord);
 		const double hi_s       = std::min(s_max, -proj_ball + half_chord);
 		const double int_scale  = std::max({std::abs(lo_s), std::abs(hi_s), s_scale});
-		if (lo_s > hi_s + GEOM_TOL * int_scale) {
+		if (lo_s > hi_s + (GEOM_TOL * int_scale)) {
 			continue;
 		}
 		const double s_star = std::clamp(s_target, lo_s, std::max(lo_s, hi_s));
 		const double ds     = s_star - s_target;
-		result[i]           = std::sqrt(ds * ds + d_target_perp_sq);
+		result[i]           = std::sqrt((ds * ds) + d_target_perp_sq);
 	}
 	return result;
 }
@@ -264,12 +253,13 @@ auto alpha_segment_dist_multi_nd(
 	if (!clipped.has_value()) {
 		return inf;
 	}
-	const auto [lo_s, hi_s]       = *clipped;
-	const double s_target         = -delta_target.dot(line_dir);
-	const double d_target_perp_sq = std::max(0.0, delta_target.squaredNorm() - s_target * s_target);
-	const double s_star           = std::clamp(s_target, lo_s, std::max(lo_s, hi_s));
-	const double ds               = s_star - s_target;
-	return std::sqrt(ds * ds + d_target_perp_sq);
+	const auto [lo_s, hi_s] = *clipped;
+	const double s_target   = -delta_target.dot(line_dir);
+	const double d_target_perp_sq =
+		std::max(0.0, delta_target.squaredNorm() - (s_target * s_target));
+	const double s_star = std::clamp(s_target, lo_s, std::max(lo_s, hi_s));
+	const double ds     = s_star - s_target;
+	return std::sqrt((ds * ds) + d_target_perp_sq);
 }
 
 // Invoke `visitor(point)` on each intersection point of the 2D line
@@ -508,7 +498,7 @@ auto build_alpha_edge_curve_2d(
 		}
 		const Eigen::Vector2d unit_normal  = normal / row_norm;
 		const Eigen::Vector2d unit_tangent = chalc::geometry::perp_2d(unit_normal);
-		const double          signed_c0    = unit_normal.dot(center_0) - rhs[h] / row_norm;
+		const double          signed_c0    = unit_normal.dot(center_0) - (rhs[h] / row_norm);
 		const Eigen::Vector2d foot         = center_0 - signed_c0 * unit_normal;
 		const auto [t_min, t_max]          = clip_line_2d(foot, unit_tangent, normals, rhs);
 		if (t_min > t_max + lin_tol) {
@@ -549,7 +539,7 @@ auto alpha_edge_dist_2d_scalar(
 	double       best_dist = inf;
 
 	// Cases 1-3: static feasible points inside P(sigma).
-	const double r_thresh   = r0 * (1.0 + GEOM_TOL) + lin_tol;
+	const double r_thresh   = (r0 * (1.0 + GEOM_TOL)) + lin_tol;
 	const size_t num_static = curve.static_d0.size();
 	for (size_t i = 0; i < num_static; ++i) {
 		if (curve.static_d0[i] <= r_thresh && curve.static_d1[i] < best_dist) {
@@ -613,7 +603,7 @@ auto alpha_plane_curve_dist_nd_scalar(
 	if (!std::isfinite(dist_2d)) {
 		return inf;
 	}
-	return std::sqrt(dist_2d * dist_2d + d1_perp_sq);
+	return std::sqrt((dist_2d * dist_2d) + d1_perp_sq);
 }
 
 // Vectorized wrapper evaluating `alpha_plane_curve_dist_nd_scalar` across an
@@ -680,9 +670,7 @@ auto alpha_poly_multi_dist_2d(
 				other_radii
 			)) {
 			const double dist = (point - target).norm();
-			if (dist < best_dist) {
-				best_dist = dist;
-			}
+			best_dist         = std::min(dist, best_dist);
 		}
 		return false;  // Visit every candidate to guarantee finding the global minimum.
 	};
@@ -933,7 +921,7 @@ auto min_radius_plane(
 	if (!std::isfinite(dist_2d)) {
 		return inf;
 	}
-	return std::sqrt(dist_2d * dist_2d + plane.perp_dist_sq[target_pos]);
+	return std::sqrt((dist_2d * dist_2d) + plane.perp_dist_sq[target_pos]);
 }
 
 // Intersect a 1D system of unit-normal linear equalities `eq_a * y = eq_b` and
@@ -955,7 +943,7 @@ auto intersect_1d_linear_constraints(
 		// In 1D, unit-normal rows satisfy eq_a(k, 0) in {-1, +1}, so y* = eq_b[0] * eq_a(0, 0).
 		const double y_star = eq_b[0] * eq_a(0, 0);
 		for (Eigen::Index k = 0; k < eq_a.rows(); ++k) {
-			if (std::abs(eq_a(k, 0) * y_star - eq_b[k]) > lin_tol) {
+			if (std::abs((eq_a(k, 0) * y_star) - eq_b[k]) > lin_tol) {
 				return std::nullopt;
 			}
 		}
@@ -1016,7 +1004,7 @@ auto solve_affine_subspace(
 	if (eq_a.cols() != ambient_dim || eq_b.size() != eq_a.rows()) {
 		throw std::invalid_argument("Dimension mismatch in `solve_affine_subspace`.");
 	}
-	const auto closed =
+	auto closed =
 		chalc::geometry::solve_affine_subspace_closed_form(eq_a, eq_b, ambient_dim, DET_TOL);
 	if (closed.has_value()) {
 		return closed;
@@ -1031,8 +1019,8 @@ auto solve_affine_subspace(
 	}
 	const double rank_cutoff = RANK_TOL * singular_vals[0];
 	int          rank        = 0;
-	for (Eigen::Index k = 0; k < singular_vals.size(); ++k) {
-		if (singular_vals[k] > rank_cutoff) {
+	for (double singular_val: singular_vals) {
+		if (singular_val > rank_cutoff) {
 			++rank;
 		}
 	}
@@ -1051,7 +1039,7 @@ auto solve_affine_subspace(
 	const Eigen::MatrixXd& v_mat = svd.matrixV();
 	const Eigen::VectorXd  coeffs =
 		(u_mat.leftCols(rank).transpose() * eq_b).array() / singular_vals.head(rank).array();
-	const Eigen::VectorXd y0 = v_mat.leftCols(rank) * coeffs;
+	Eigen::VectorXd y0 = v_mat.leftCols(rank) * coeffs;
 
 	// For overdetermined systems (num_rows > rank), explicitly verify that y0
 	// satisfies every equality row within HP_TOL.
@@ -1067,7 +1055,11 @@ auto solve_affine_subspace(
 	if (rank < ambient_dim) {
 		nullspace_basis = v_mat.rightCols(ambient_dim - rank);
 	}
-	return AffineSubspaceSolution{.rank = rank, .y0 = y0, .q_basis = std::move(nullspace_basis)};
+	return AffineSubspaceSolution{
+		.rank    = rank,
+		.y0      = std::move(y0),
+		.q_basis = std::move(nullspace_basis),
+	};
 }
 
 auto intersect_halfplanes_2d(
@@ -1088,17 +1080,17 @@ auto intersect_halfplanes_2d(
 	}
 
 	const double scale   = std::max(rhs_in.cwiseAbs().maxCoeff(), MIN_SCALE);
-	const auto   deduped = dedup_parallel_halfplanes_2d(normals_in, rhs_in, scale);
+	auto         deduped = dedup_parallel_halfplanes_2d(normals_in, rhs_in, scale);
 	if (!deduped.has_value()) {
 		return std::nullopt;
 	}
-	const MatrixX2RowMajor& normals = deduped->first;
-	const Eigen::VectorXd&  rhs     = deduped->second;
-	const Eigen::Index      num_hp  = normals.rows();
+	MatrixX2RowMajor&  normals = deduped->first;
+	Eigen::VectorXd&   rhs     = deduped->second;
+	const Eigen::Index num_hp  = normals.rows();
 	if (num_hp < 2) {
 		return Halfplane2DResult{
-			.normals  = normals,
-			.rhs      = rhs,
+			.normals  = std::move(normals),
+			.rhs      = std::move(rhs),
 			.vertices = MatrixX2RowMajor(0, 2),
 		};
 	}
@@ -1111,14 +1103,14 @@ auto intersect_halfplanes_2d(
 		const double          bi       = rhs[i];
 		for (Eigen::Index j = i + 1; j < num_hp; ++j) {
 			const Eigen::Vector2d normal_j = normals.row(j).transpose();
-			const double          det = normal_i.x() * normal_j.y() - normal_i.y() * normal_j.x();
+			const double det = (normal_i.x() * normal_j.y()) - (normal_i.y() * normal_j.x());
 			if (std::abs(det) <= DET_TOL) {
 				continue;
 			}
 			const double          bj = rhs[j];
 			const Eigen::Vector2d cand(
-				(bi * normal_j.y() - normal_i.y() * bj) / det,
-				(normal_i.x() * bj - bi * normal_j.x()) / det
+				((bi * normal_j.y()) - (normal_i.y() * bj)) / det,
+				((normal_i.x() * bj) - (bi * normal_j.x())) / det
 			);
 			const double cand_scale = std::max(cand.norm(), scale);
 			const double feas_tol   = HP_TOL * cand_scale;
@@ -1149,8 +1141,8 @@ auto intersect_halfplanes_2d(
 
 	if (unique_verts.empty()) {
 		return Halfplane2DResult{
-			.normals  = normals,
-			.rhs      = rhs,
+			.normals  = std::move(normals),
+			.rhs      = std::move(rhs),
 			.vertices = MatrixX2RowMajor(0, 2),
 		};
 	}
@@ -1266,23 +1258,16 @@ auto intersect_halfplanes_2d(
 }
 
 AlphaEngine::AlphaEngine(Eigen::MatrixXd points, std::vector<Colour> colours) :
-	ChromaticMultifiltrationBase(points, colours, build_alpha_base_complex(points, colours)) {
-	const Index      num_points = base_complex_.num_vertices();
-	const Index      max_dim    = base_complex_.dimension();
-	constexpr double nan_val    = std::numeric_limits<double>::quiet_NaN();
+	ChromaticMultifiltrationBase(std::move(points), std::move(colours), BaseComplexKind::Alpha) {
+	const Index num_points = base_complex_.num_vertices();
+	const Index max_dim    = base_complex_.dimension();
 
-	mono_radius_by_dim_.resize(static_cast<size_t>(max_dim) + 1);
 	poly_ptrs_.resize(static_cast<size_t>(max_dim) + 1);
-
 	for (Index dim = 1; dim <= max_dim; ++dim) {
 		const Index num_simplices = base_complex_.size_in_dimension(dim);
-		mono_radius_by_dim_[dim].assign(num_simplices, nan_val);
 		poly_ptrs_[dim] = std::make_unique<std::atomic<const AlphaPolyhedron*>[]>(num_simplices);
 		for (Index id = 0; id < num_simplices; ++id) {
 			poly_ptrs_[dim][id].store(nullptr, std::memory_order_relaxed);
-			if (std::popcount(base_complex_.colours_at(dim, id)) == 1) {
-				mono_radius_by_dim_[dim][id] = base_complex_.value_at(dim, id);
-			}
 		}
 	}
 
@@ -1310,14 +1295,10 @@ auto AlphaEngine::get_mono_radius(
 	const std::span<const Index> verts
 ) const -> std::optional<double> {
 	(void)verts;
-	if (dim == 0 || dim >= mono_radius_by_dim_.size()) {
+	if (dim == 0 || std::popcount(base_complex_.colours_at(dim, id)) != 1) {
 		return std::nullopt;
 	}
-	const double mono_radius = mono_radius_by_dim_[dim][id];
-	if (std::isnan(mono_radius)) {
-		return std::nullopt;
-	}
-	return mono_radius;
+	return base_complex_.value_at(dim, id);
 }
 
 auto AlphaEngine::get_poly(
@@ -1409,8 +1390,7 @@ auto AlphaEngine::simplex_constraints(const std::span<const Index> verts) const
 			const Eigen::VectorXd vert_shifted =
 				points_.col(static_cast<Eigen::Index>(vert)) - constraints.anchor;
 			for (const Index neighbour: voronoi_neighbors_[vert]) {
-				if (std::find(seen_neighbours.begin(), seen_neighbours.end(), neighbour) !=
-				    seen_neighbours.end()) {
+				if (std::ranges::find(seen_neighbours, neighbour) != seen_neighbours.end()) {
 					continue;
 				}
 				seen_neighbours.push_back(neighbour);
@@ -1482,7 +1462,7 @@ auto AlphaEngine::build_plane_polyhedron(
 			raw_normals = ineq_a * (*q_basis);
 			raw_rhs     = ineq_b - ineq_a * (*y0);
 		}
-		const auto normalized = normalize_2d_halfplanes(raw_normals, raw_rhs, local_scale);
+		auto normalized = normalize_2d_halfplanes(raw_normals, raw_rhs, local_scale);
 		if (!normalized.has_value()) {
 			return AlphaPolyhedron{
 				.colour_reps = colour_reps,
@@ -1490,8 +1470,8 @@ auto AlphaEngine::build_plane_polyhedron(
 				.data        = PointPolyData{.point = std::nullopt},
 			};
 		}
-		normals_2d = normalized->first;
-		rhs_2d     = normalized->second;
+		normals_2d = std::move(normalized->first);
+		rhs_2d     = std::move(normalized->second);
 
 		for (Eigen::Index k = 0; k < num_reps; ++k) {
 			const Eigen::VectorXd delta   = shifted_reps.col(k) - (*y0);
@@ -1545,7 +1525,7 @@ auto AlphaEngine::build_polyhedron(const std::span<const Index> verts) const -> 
 		);
 	}
 
-	const auto solved =
+	auto solved =
 		solve_affine_subspace(constraints.eq_a, constraints.eq_b, ambient_dim, local_scale);
 	if (!solved.has_value()) {
 		return AlphaPolyhedron{
@@ -1570,22 +1550,23 @@ auto AlphaEngine::build_polyhedron(const std::span<const Index> verts) const -> 
 			.colour_reps = std::move(constraints.colour_reps),
 			.anchor      = std::move(constraints.anchor),
 			.data        = PointPolyData{
-										 .point = feasible ? std::optional<Eigen::VectorXd>(solved->y0) : std::nullopt,
+										 .point =
+					feasible ? std::optional<Eigen::VectorXd>(std::move(solved->y0)) : std::nullopt,
 										 },
 		};
 	}
 
 	// Case 1: 1D affine line clipped to a segment or ray [s_min, s_max].
 	if (aff_dim == 1 && solved->q_basis.has_value()) {
-		const Eigen::VectorXd line_dir = solved->q_basis->col(0);
+		Eigen::VectorXd line_dir = solved->q_basis->col(0);
 		const auto [s_min, s_max] =
 			clip_line_nd(solved->y0, line_dir, constraints.ineq_a, constraints.ineq_b);
 		return AlphaPolyhedron{
 			.colour_reps = std::move(constraints.colour_reps),
 			.anchor      = std::move(constraints.anchor),
 			.data        = LinePolyData{
-										.origin    = solved->y0,
-										.direction = line_dir,
+										.origin    = std::move(solved->y0),
+										.direction = std::move(line_dir),
 										.s_min     = s_min,
 										.s_max     = s_max,
 										},
@@ -1824,8 +1805,9 @@ auto AlphaEngine::min_radius_for_colour(
 			other_pos_buf[num_other++] = static_cast<Eigen::Index>(pos);
 		}
 	}
-	const std::span<const Eigen::Index> other_positions(other_pos_buf.data(), num_other);
-	Eigen::VectorXd                     other_r(static_cast<Eigen::Index>(num_other));
+	const std::span<const Eigen::Index> other_positions =
+		std::span<const Eigen::Index>{other_pos_buf}.first(num_other);
+	Eigen::VectorXd other_r(static_cast<Eigen::Index>(num_other));
 	for (size_t k = 0; k < num_other; ++k) {
 		other_r[static_cast<Eigen::Index>(k)] =
 			other_radii[poly.colour_reps[static_cast<size_t>(other_positions[k])].first];
@@ -1839,8 +1821,8 @@ auto AlphaEngine::min_radius_for_colour(
 			other_pts.col(static_cast<Eigen::Index>(k)) =
 				points_.col(static_cast<Eigen::Index>(rep_vert)) - poly.anchor;
 		}
-		const Index target_vert = poly.colour_reps[static_cast<size_t>(target_pos)].second;
-		const Eigen::VectorXd target_pt =
+		const Index     target_vert = poly.colour_reps[static_cast<size_t>(target_pos)].second;
+		Eigen::VectorXd target_pt =
 			points_.col(static_cast<Eigen::Index>(target_vert)) - poly.anchor;
 		return {std::move(other_pts), std::move(target_pt)};
 	};
@@ -1984,7 +1966,7 @@ auto AlphaEngine::grid_corners_alpha_edge_3d(
 			break;
 		}
 		const double seg_t = std::min(r_src, dist_01);
-		if (seg_t >= seg_lo - GEOM_TOL * dist_01 && seg_t <= seg_hi + GEOM_TOL * dist_01) {
+		if (seg_t >= seg_lo - (GEOM_TOL * dist_01) && seg_t <= seg_hi + (GEOM_TOL * dist_01)) {
 			r_dst_curve[idx] = std::max(0.0, dist_01 - r_src);
 			prev_witness     = center_src + seg_t * unit_01;
 			continue;
@@ -2100,11 +2082,8 @@ auto AlphaEngine::is_born_interior(
 	const std::span<const Index>             verts,
 	const Eigen::Ref<const Eigen::VectorXd>& radii
 ) const -> bool {
-	if (dim < mono_radius_by_dim_.size()) {
-		const double mono_radius = mono_radius_by_dim_[dim][id];
-		if (!std::isnan(mono_radius)) {
-			return radii[colours_[verts[0]]] * (1.0 + GEOM_TOL) >= mono_radius;
-		}
+	if (std::popcount(base_complex_.colours_at(dim, id)) == 1) {
+		return radii[colours_[verts[0]]] * (1.0 + GEOM_TOL) >= base_complex_.value_at(dim, id);
 	}
 
 	if (points_.rows() == 1) {
@@ -2130,4 +2109,4 @@ auto AlphaEngine::is_born_interior(
 	return is_born_poly(get_poly(dim, id, verts), radii);
 }
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter

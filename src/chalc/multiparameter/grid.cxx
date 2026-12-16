@@ -1,9 +1,9 @@
 #include <algorithm>
-#include <chalc/multifiltration/grid.h>
+#include <chalc/multiparameter/grid.h>
 #include <cmath>
 #include <utility>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 namespace {
 
@@ -25,16 +25,12 @@ auto to_corner_pointers(const std::vector<std::vector<GridTuple>>& facet_corners
 
 auto lower_bound_index(const Eigen::Ref<const Eigen::VectorXd>& axis, const double value) noexcept
 	-> int {
-	const double* begin = axis.data();
-	const double* end   = begin + axis.size();
-	return static_cast<int>(std::lower_bound(begin, end, value) - begin);
+	return static_cast<int>(std::ranges::lower_bound(axis, value) - axis.begin());
 }
 
 auto upper_bound_index(const Eigen::Ref<const Eigen::VectorXd>& axis, const double value) noexcept
 	-> int {
-	const double* begin = axis.data();
-	const double* end   = begin + axis.size();
-	return static_cast<int>(std::upper_bound(begin, end, value) - begin);
+	return static_cast<int>(std::ranges::upper_bound(axis, value) - axis.begin());
 }
 
 auto axis_has_zero(const Eigen::Ref<const Eigen::VectorXd>& axis) noexcept -> bool {
@@ -112,9 +108,7 @@ auto intersect_staircases_2d(
 			const int next_i   = (pos + 1 < num_corners) ? corners[pos + 1].coords[0] : num_axis_0;
 			for (int row_i = corner_i; row_i < next_i; ++row_i) {
 				auto& slot = max_j_by_row[static_cast<size_t>(row_i)];
-				if (corner_j > slot) {
-					slot = corner_j;
-				}
+				slot       = std::max(corner_j, slot);
 			}
 		}
 	}
@@ -247,7 +241,7 @@ auto corners_from_curve_2d(
 	// swap coordinates back and reverse so the returned corners remain sorted
 	// with first coordinate strictly increasing and second strictly decreasing.
 	if (swapped) {
-		std::reverse(corners.begin(), corners.end());
+		std::ranges::reverse(corners);
 		for (GridTuple& corner: corners) {
 			std::swap(corner.coords[0], corner.coords[1]);
 		}
@@ -255,4 +249,4 @@ auto corners_from_curve_2d(
 	return corners;
 }
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter

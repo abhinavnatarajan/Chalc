@@ -1,18 +1,24 @@
 #include <algorithm>
-#include <chalc/multifiltration/_solver.h>
+#include <chalc/multiparameter/_solver.h>
 #include <cmath>
 #include <limits>
 #include <nlopt.h>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 namespace {
 
 // Upper bound on objective/constraint evaluations per SLSQP attempt.
 constexpr int NLOPT_MAX_EVALUATIONS = 500;
+
+// Strict-interior margin added to the worst initial inequality violation (in
+// O(1)-rescaled coordinates) when initializing the Phase-I slack variable s,
+// ensuring SLSQP's starting iterate is strictly feasible for all inequalities.
+constexpr double PHASE1_SLACK_INIT_MARGIN = 1e-3;
 
 // RAII wrapper owning an `nlopt_opt` handle so NLopt memory is always released
 // cleanly, including when exceptions are thrown.
@@ -130,11 +136,13 @@ auto phase1_objective(
 	double*        grad,
 	void* /*unused*/
 ) -> double {
+	const std::span<const double> vars_span(vars, num_vars);
 	if (grad != nullptr) {
-		std::fill(grad, grad + num_vars - 1, 0.0);
-		grad[num_vars - 1] = 1.0;
+		const std::span<double> grad_span(grad, num_vars);
+		std::ranges::fill(grad_span.first(num_vars - 1), 0.0);
+		grad_span.back() = 1.0;
 	}
-	return vars[num_vars - 1];
+	return vars_span.back();
 }
 
 // Evaluate Phase-I ball inequality constraints:
@@ -148,25 +156,32 @@ void phase1_ball_mconstraint(
 	double*        grad,
 	void*          raw_data
 ) {
-	const auto*                             data = static_cast<const BallConstraintData*>(raw_data);
-	const Eigen::Index                      dim  = data->ambient_dim;
+	const auto*                   data = static_cast<const BallConstraintData*>(raw_data);
+	const Eigen::Index            dim  = data->ambient_dim;
+	const std::span<const double> vars_span(vars, num_vars);
+	const std::span<double>       result_span(result, num_balls);
+	const std::span<double>       grad_span(
+		grad,
+		grad != nullptr ? static_cast<size_t>(num_balls) * num_vars : 0
+	);
 	const Eigen::Map<const Eigen::VectorXd> point(vars, dim);
-	const double                            slack = vars[num_vars - 1];
+	const double                            slack = vars_span.back();
 
 	for (unsigned k = 0; k < num_balls; ++k) {
-		const auto ball_idx = static_cast<Eigen::Index>(k);
-		double     dist_sq  = 0.0;
+		const auto   ball_idx = static_cast<Eigen::Index>(k);
+		const size_t row_off  = static_cast<size_t>(k) * num_vars;
+		double       dist_sq  = 0.0;
 		for (Eigen::Index coord = 0; coord < dim; ++coord) {
 			const double diff  = point[coord] - (*data->centers)(coord, ball_idx);
 			dist_sq           += diff * diff;
-			if (grad != nullptr) {
-				grad[static_cast<size_t>(k) * num_vars + static_cast<size_t>(coord)] = 2.0 * diff;
+			if (!grad_span.empty()) {
+				grad_span[row_off + static_cast<size_t>(coord)] = 2.0 * diff;
 			}
 		}
-		if (grad != nullptr) {
-			grad[static_cast<size_t>(k) * num_vars + static_cast<size_t>(num_vars - 1)] = -1.0;
+		if (!grad_span.empty()) {
+			grad_span[row_off + static_cast<size_t>(num_vars - 1)] = -1.0;
 		}
-		result[k] = dist_sq - data->radii_sq[ball_idx] - slack;
+		result_span[k] = dist_sq - data->radii_sq[ball_idx] - slack;
 	}
 }
 
@@ -183,24 +198,30 @@ void evaluate_linear_mconstraint(
 	const bool                  has_slack_var,
 	const double                slack_coeff
 ) {
-	const Eigen::Index dim   = data.ambient_dim;
-	const double       slack = has_slack_var ? vars[num_vars - 1] : 0.0;
+	const Eigen::Index            dim = data.ambient_dim;
+	const std::span<const double> vars_span(vars, num_vars);
+	const std::span<double>       result_span(result, num_rows);
+	const std::span<double>       grad_span(
+		grad,
+		grad != nullptr ? static_cast<size_t>(num_rows) * num_vars : 0
+	);
+	const double slack = has_slack_var ? vars_span.back() : 0.0;
 
 	for (unsigned row = 0; row < num_rows; ++row) {
-		const auto row_idx = static_cast<Eigen::Index>(row);
-		double     dot_val = 0.0;
+		const auto   row_idx = static_cast<Eigen::Index>(row);
+		const size_t row_off = static_cast<size_t>(row) * num_vars;
+		double       dot_val = 0.0;
 		for (Eigen::Index coord = 0; coord < dim; ++coord) {
 			const double entry  = (*data.matrix)(row_idx, coord);
-			dot_val            += entry * vars[coord];
-			if (grad != nullptr) {
-				grad[static_cast<size_t>(row) * num_vars + static_cast<size_t>(coord)] = entry;
+			dot_val            += entry * vars_span[static_cast<size_t>(coord)];
+			if (!grad_span.empty()) {
+				grad_span[row_off + static_cast<size_t>(coord)] = entry;
 			}
 		}
-		if (has_slack_var && grad != nullptr) {
-			grad[static_cast<size_t>(row) * num_vars + static_cast<size_t>(num_vars - 1)] =
-				slack_coeff;
+		if (has_slack_var && !grad_span.empty()) {
+			grad_span[row_off + static_cast<size_t>(num_vars - 1)] = slack_coeff;
 		}
-		result[row] = dot_val - (*data.rhs)[row_idx] + slack_coeff * slack;
+		result_span[row] = dot_val - (*data.rhs)[row_idx] + (slack_coeff * slack);
 	}
 }
 
@@ -257,11 +278,14 @@ auto projection_objective(
 	double*        grad,
 	void* /*unused*/
 ) -> double {
-	double norm_sq = 0.0;
+	const std::span<const double> vars_span(vars, num_vars);
+	const std::span<double>       grad_span(grad, grad != nullptr ? num_vars : 0);
+	double                        norm_sq = 0.0;
 	for (unsigned coord = 0; coord < num_vars; ++coord) {
-		norm_sq += vars[coord] * vars[coord];
-		if (grad != nullptr) {
-			grad[coord] = vars[coord];
+		const double val  = vars_span[coord];
+		norm_sq          += val * val;
+		if (!grad_span.empty()) {
+			grad_span[coord] = val;
 		}
 	}
 	return 0.5 * norm_sq;
@@ -276,20 +300,28 @@ void projection_ball_mconstraint(
 	double*        grad,
 	void*          raw_data
 ) {
-	const auto*        data = static_cast<const BallConstraintData*>(raw_data);
-	const Eigen::Index dim  = data->ambient_dim;
+	const auto*                   data = static_cast<const BallConstraintData*>(raw_data);
+	const Eigen::Index            dim  = data->ambient_dim;
+	const std::span<const double> vars_span(vars, num_vars);
+	const std::span<double>       result_span(result, num_balls);
+	const std::span<double>       grad_span(
+		grad,
+		grad != nullptr ? static_cast<size_t>(num_balls) * num_vars : 0
+	);
 
 	for (unsigned k = 0; k < num_balls; ++k) {
-		const auto ball_idx = static_cast<Eigen::Index>(k);
-		double     dist_sq  = 0.0;
+		const auto   ball_idx = static_cast<Eigen::Index>(k);
+		const size_t row_off  = static_cast<size_t>(k) * num_vars;
+		double       dist_sq  = 0.0;
 		for (Eigen::Index coord = 0; coord < dim; ++coord) {
-			const double diff  = vars[coord] - (*data->centers)(coord, ball_idx);
-			dist_sq           += diff * diff;
-			if (grad != nullptr) {
-				grad[static_cast<size_t>(k) * num_vars + static_cast<size_t>(coord)] = 2.0 * diff;
+			const double diff =
+				vars_span[static_cast<size_t>(coord)] - (*data->centers)(coord, ball_idx);
+			dist_sq += diff * diff;
+			if (!grad_span.empty()) {
+				grad_span[row_off + static_cast<size_t>(coord)] = 2.0 * diff;
 			}
 		}
-		result[k] = dist_sq - data->radii_sq[ball_idx];
+		result_span[k] = dist_sq - data->radii_sq[ball_idx];
 	}
 }
 
@@ -426,12 +458,12 @@ auto find_feasible_point_scaled(
 				((centers.colwise() - warm_start).colwise().squaredNorm().transpose() -
 				 ball_data.radii_sq)
 					.maxCoeff();
-			slack_init = std::max(slack_init, max_ball_viol + 1e-3);
+			slack_init = std::max(slack_init, max_ball_viol + PHASE1_SLACK_INIT_MARGIN);
 		}
 		if (use_ineq) {
 			const double max_ineq_viol =
 				((*linear.ineq_a) * warm_start - (*linear.ineq_b)).maxCoeff();
-			slack_init = std::max(slack_init, max_ineq_viol + 1e-3);
+			slack_init = std::max(slack_init, max_ineq_viol + PHASE1_SLACK_INIT_MARGIN);
 		}
 		for (Eigen::Index coord = 0; coord < ambient_dim; ++coord) {
 			decision_vars[static_cast<size_t>(coord)] = warm_start[coord];
@@ -798,4 +830,4 @@ auto project_onto_ball_poly_nd(
 	return project_onto_ball_poly_nd_with_point(target, centers, radii, linear, nullptr).first;
 }
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter

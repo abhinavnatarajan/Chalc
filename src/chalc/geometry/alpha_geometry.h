@@ -1,3 +1,7 @@
+/*
+ * Closed-form solutions for 1-parameter and multiparameter
+ * chromatic alpha filtration values.
+ */
 #pragma once
 
 #include <Eigen/Core>
@@ -70,7 +74,7 @@ inline auto solve_affine_subspace_closed_form(
 	// 1 equality constraint in 2D (a line) or 3D (a plane).
 	if (num_rows == 1 && (ambient_dim == 2 || ambient_dim == 3)) {
 		const Eigen::VectorXd unit_normal = eq_a.row(0).transpose();
-		const Eigen::VectorXd foot_point  = eq_b[0] * unit_normal;
+		Eigen::VectorXd       foot_point  = eq_b[0] * unit_normal;
 		Eigen::MatrixXd       nullspace_basis;
 		if (ambient_dim == 2) {
 			nullspace_basis.resize(2, 1);
@@ -92,7 +96,7 @@ inline auto solve_affine_subspace_closed_form(
 		}
 		return AffineSubspaceSolution{
 			.rank    = 1,
-			.y0      = foot_point,
+			.y0      = std::move(foot_point),
 			.q_basis = std::move(nullspace_basis),
 		};
 	}
@@ -118,8 +122,8 @@ inline auto solve_affine_subspace_closed_form(
 			const double          rhs_0 = eq_b[0];
 			const double          rhs_1 = eq_b[1];
 			const Eigen::Vector3d foot_point =
-				((rhs_0 - normal_dot * rhs_1) / gram_det) * normal_0 +
-				((rhs_1 - normal_dot * rhs_0) / gram_det) * normal_1;
+				((rhs_0 - (normal_dot * rhs_1)) / gram_det) * normal_0 +
+				((rhs_1 - (normal_dot * rhs_0)) / gram_det) * normal_1;
 			Eigen::MatrixXd line_basis(3, 1);
 			line_basis.col(0) = normal_0.cross(normal_1) / std::sqrt(gram_det);
 			return AffineSubspaceSolution{
@@ -200,8 +204,8 @@ inline auto minimize_1d_parabola_envelope(
 		if (std::abs(delta_a) <= UNIT_SYSTEM_DET_TOL * scale) {
 			return std::nullopt;
 		}
-		const double crossing = 0.5 * (proj_coord[0] + proj_coord[1]) +
-		                        0.5 * (perp_dist_sq[1] - perp_dist_sq[0]) / delta_a;
+		const double crossing = (0.5 * (proj_coord[0] + proj_coord[1])) +
+		                        (0.5 * (perp_dist_sq[1] - perp_dist_sq[0]) / delta_a);
 		if (!std::isfinite(crossing)) {
 			return std::nullopt;
 		}
@@ -212,7 +216,7 @@ inline auto minimize_1d_parabola_envelope(
 		double max_val = 0.0;
 		for (size_t idx = 0; idx < num_terms; ++idx) {
 			const double diff = s_coord - proj_coord[idx];
-			max_val           = std::max(max_val, diff * diff + perp_dist_sq[idx]);
+			max_val           = std::max(max_val, (diff * diff) + perp_dist_sq[idx]);
 		}
 		return max_val;
 	};
@@ -240,8 +244,8 @@ inline auto minimize_1d_parabola_envelope(
 			if (std::abs(delta_a) <= UNIT_SYSTEM_DET_TOL * scale) {
 				return std::nullopt;
 			}
-			const double crossing = 0.5 * (proj_coord[i] + proj_coord[j]) +
-			                        0.5 * (perp_dist_sq[j] - perp_dist_sq[i]) / delta_a;
+			const double crossing = (0.5 * (proj_coord[i] + proj_coord[j])) +
+			                        (0.5 * (perp_dist_sq[j] - perp_dist_sq[i]) / delta_a);
 			if (!std::isfinite(crossing)) {
 				return std::nullopt;
 			}
@@ -304,14 +308,14 @@ inline auto solve_weighted_miniball_3pts_on_plane_3d(
 		if (!std::isfinite(sq_radius) || !std::isfinite(val_1) || !std::isfinite(val_2)) {
 			return std::nullopt;
 		}
-		const double scale_1 = std::max({sq_radius, val_1, SCALE_ABS_PAD});
-		const double scale_2 = std::max({sq_radius, val_2, SCALE_ABS_PAD});
-		if (val_1 < sq_radius - MINIBALL_AMBIGUITY_TOL * scale_1 &&
-		    val_2 < sq_radius - MINIBALL_AMBIGUITY_TOL * scale_2) {
+		const double scale_1 = std::max(sq_radius, val_1);
+		const double scale_2 = std::max(sq_radius, val_2);
+		if (val_1 < sq_radius - (MINIBALL_AMBIGUITY_TOL * scale_1) &&
+		    val_2 < sq_radius - (MINIBALL_AMBIGUITY_TOL * scale_2)) {
 			return std::make_pair(projected_pts[j], sq_radius);
 		}
-		if (val_1 <= sq_radius + MINIBALL_AMBIGUITY_TOL * scale_1 &&
-		    val_2 <= sq_radius + MINIBALL_AMBIGUITY_TOL * scale_2) {
+		if (val_1 <= sq_radius + (MINIBALL_AMBIGUITY_TOL * scale_1) &&
+		    val_2 <= sq_radius + (MINIBALL_AMBIGUITY_TOL * scale_2)) {
 			return std::nullopt;
 		}
 	}
@@ -332,26 +336,23 @@ inline auto solve_weighted_miniball_3pts_on_plane_3d(
 			continue;
 		}
 		const double pair_scale = std::max(
-			{std::sqrt(seg_sq),
-			 std::sqrt(perp_dist_sq[idx_i]),
-			 std::sqrt(perp_dist_sq[idx_j]),
-			 SCALE_ABS_PAD}
+			{std::sqrt(seg_sq), std::sqrt(perp_dist_sq[idx_i]), std::sqrt(perp_dist_sq[idx_j])}
 		);
 		if (seg_sq <= (UNIT_SYSTEM_DET_TOL * pair_scale) * (UNIT_SYSTEM_DET_TOL * pair_scale)) {
 			return std::nullopt;
 		}
-		const double interp_t = 0.5 + 0.5 * (perp_dist_sq[idx_j] - perp_dist_sq[idx_i]) / seg_sq;
+		const double interp_t = 0.5 + (0.5 * (perp_dist_sq[idx_j] - perp_dist_sq[idx_i]) / seg_sq);
 		const Eigen::Vector3d center    = projected_pts[idx_i] + interp_t * seg_vec;
-		const double          sq_radius = interp_t * interp_t * seg_sq + perp_dist_sq[idx_i];
+		const double          sq_radius = (interp_t * interp_t * seg_sq) + perp_dist_sq[idx_i];
 		const double          val_other = weighted_sq_dist(idx_other, center);
 		if (!center.allFinite() || !std::isfinite(sq_radius) || !std::isfinite(val_other)) {
 			return std::nullopt;
 		}
-		const double other_scale = std::max({sq_radius, val_other, SCALE_ABS_PAD});
-		if (val_other < sq_radius - MINIBALL_AMBIGUITY_TOL * other_scale) {
+		const double other_scale = std::max(sq_radius, val_other);
+		if (val_other < sq_radius - (MINIBALL_AMBIGUITY_TOL * other_scale)) {
 			return std::make_pair(center, sq_radius);
 		}
-		if (val_other <= sq_radius + MINIBALL_AMBIGUITY_TOL * other_scale) {
+		if (val_other <= sq_radius + (MINIBALL_AMBIGUITY_TOL * other_scale)) {
 			return std::nullopt;
 		}
 	}
@@ -393,7 +394,7 @@ inline auto solve_weighted_miniball_3pts_on_plane_3d(
 	const double           val_0  = weighted_sq_dist(0, center);
 	const double           val_1  = weighted_sq_dist(1, center);
 	const double           val_2  = weighted_sq_dist(2, center);
-	const double           scale  = std::max({val_0, val_1, val_2, SCALE_ABS_PAD});
+	const double           scale  = std::max({val_0, val_1, val_2});
 	if (!std::isfinite(val_0) || !std::isfinite(val_1) || !std::isfinite(val_2) ||
 	    std::abs(val_1 - val_0) > MINIBALL_RESIDUAL_TOL * scale ||
 	    std::abs(val_2 - val_0) > MINIBALL_RESIDUAL_TOL * scale) {
@@ -533,13 +534,13 @@ inline auto solve_alpha_constrained_miniball_double(
 				if (!coeffs.has_value()) {
 					return std::nullopt;
 				}
-				const VecD center =
-					(*coeffs)[0] * unit_1 + (*coeffs)[1] * unit_2 + (*coeffs)[2] * unit_3;
+				VecD center =
+					((*coeffs)[0] * unit_1) + ((*coeffs)[1] * unit_2) + ((*coeffs)[2] * unit_3);
 				const double sq_radius = center.squaredNorm();
 				if (!center.allFinite() || !std::isfinite(sq_radius)) {
 					return std::nullopt;
 				}
-				return std::make_pair(center, sq_radius);
+				return std::make_pair(std::move(center), sq_radius);
 			}
 		}
 	}
@@ -642,10 +643,10 @@ inline auto solve_alpha_constrained_miniball_double(
 					return std::nullopt;
 				}
 				line_origin =
-					((bisector_offsets[0] - normal_dot * bisector_offsets[1]) / gram_det) *
-						bisector_normals[0] +
-					((bisector_offsets[1] - normal_dot * bisector_offsets[0]) / gram_det) *
-						bisector_normals[1];
+					(((bisector_offsets[0] - (normal_dot * bisector_offsets[1])) / gram_det) *
+					 bisector_normals[0]) +
+					(((bisector_offsets[1] - (normal_dot * bisector_offsets[0])) / gram_det) *
+					 bisector_normals[1]);
 				line_dir = bisector_normals[0].cross(bisector_normals[1]) / std::sqrt(gram_det);
 			}
 			if (!line_origin.allFinite() || !line_dir.allFinite()) {
@@ -656,7 +657,7 @@ inline auto solve_alpha_constrained_miniball_double(
 			// ||c(s) - rep_j||^2 = (s - proj_coord[j])^2 + perp_dist_sq[j].
 			std::array<double, MaxColours> proj_coord{};
 			std::array<double, MaxColours> perp_dist_sq{};
-			double                         line_scale = SCALE_ABS_PAD;
+			double                         line_scale = 0.0;
 			for (size_t j = 0; j < rep_count; ++j) {
 				const VecD   delta    = shifted_pts.col(rep_local_indices[j]) - line_origin;
 				const double proj_s   = delta.dot(line_dir);
@@ -664,7 +665,7 @@ inline auto solve_alpha_constrained_miniball_double(
 				if (!std::isfinite(proj_s) || !std::isfinite(delta_sq)) {
 					return std::nullopt;
 				}
-				const double perp_sq = std::max(0.0, delta_sq - proj_s * proj_s);
+				const double perp_sq = std::max(0.0, delta_sq - (proj_s * proj_s));
 				proj_coord[j]        = proj_s;
 				perp_dist_sq[j]      = perp_sq;
 				line_scale           = std::max({line_scale, std::abs(proj_s), std::sqrt(perp_sq)});
@@ -679,7 +680,7 @@ inline auto solve_alpha_constrained_miniball_double(
 			if (!optimal_s.has_value()) {
 				return std::nullopt;
 			}
-			const VecD center = line_origin + (*optimal_s) * line_dir;
+			const VecD center = line_origin + ((*optimal_s) * line_dir);
 			if (!center.allFinite()) {
 				return std::nullopt;
 			}
@@ -720,16 +721,15 @@ inline auto solve_alpha_constrained_miniball_double(
 					if (seg_sq + h0_sq <= h1_sq) {
 						return std::make_pair(proj_1, h1_sq);
 					}
-					const double plane_scale = std::max(
-						{std::sqrt(seg_sq), std::abs(height0), std::abs(height1), SCALE_ABS_PAD}
-					);
+					const double plane_scale =
+						std::max({std::sqrt(seg_sq), std::abs(height0), std::abs(height1)});
 					if (seg_sq <=
 					    (UNIT_SYSTEM_DET_TOL * plane_scale) * (UNIT_SYSTEM_DET_TOL * plane_scale)) {
 						return std::nullopt;
 					}
-					const double          interp_t  = 0.5 + 0.5 * (h1_sq - h0_sq) / seg_sq;
+					const double          interp_t  = 0.5 + (0.5 * (h1_sq - h0_sq) / seg_sq);
 					const Eigen::Vector3d center    = proj_0 + interp_t * seg_vec;
-					const double          sq_radius = interp_t * interp_t * seg_sq + h0_sq;
+					const double          sq_radius = (interp_t * interp_t * seg_sq) + h0_sq;
 					if (!center.allFinite() || !std::isfinite(sq_radius)) {
 						return std::nullopt;
 					}

@@ -1,9 +1,9 @@
-#include <chalc/multifiltration/_solver.h>
-#include <chalc/multifiltration/alpha.h>
-#include <chalc/multifiltration/base.h>
-#include <chalc/multifiltration/delaunay_cech.h>
-#include <chalc/multifiltration/delaunay_rips.h>
-#include <chalc/multifiltration/grid.h>
+#include <chalc/multiparameter/_solver.h>
+#include <chalc/multiparameter/alpha.h>
+#include <chalc/multiparameter/base.h>
+#include <chalc/multiparameter/delaunay_cech.h>
+#include <chalc/multiparameter/delaunay_rips.h>
+#include <chalc/multiparameter/grid.h>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -18,8 +18,8 @@ namespace {
 namespace py = pybind11;
 using chalc::Colour;
 using chalc::Index;
-using chalc::multifiltration::ChromaticMultifiltrationBase;
-using chalc::multifiltration::GridTuple;
+using chalc::multiparameter::ChromaticMultifiltrationBase;
+using chalc::multiparameter::GridTuple;
 
 // Convert a Python sequence of integer vertex labels into a contiguous int64
 // vector so downstream C++ code can release the GIL before validating/resolving.
@@ -122,7 +122,7 @@ auto make_engine_from_py(
 	const Eigen::MatrixXd&                          points,
 	const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr
 ) -> std::unique_ptr<EngineT> {
-	std::vector<Colour>    colours(colours_arr.data(), colours_arr.data() + colours_arr.size());
+	std::vector<Colour>    colours(colours_arr.begin(), colours_arr.end());
 	py::gil_scoped_release release;
 	return std::make_unique<EngineT>(points, std::move(colours));
 }
@@ -204,29 +204,29 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 	// before exposing methods returning `Filtration` objects.
 	py::module_::import("chalc.filtration");
 
-	using chalc::multifiltration::AlphaEngine;
-	using chalc::multifiltration::corners_from_curve_2d;
-	using chalc::multifiltration::delcech_three_ball_dist_nd;
-	using chalc::multifiltration::delcech_three_equal_ball_dist_nd;
-	using chalc::multifiltration::delcech_two_ball_dist_nd;
-	using chalc::multifiltration::DelCechEngine;
-	using chalc::multifiltration::DelRipsEngine;
-	using chalc::multifiltration::disks_intersect_2d;
-	using chalc::multifiltration::find_feasible_point_nd;
-	using chalc::multifiltration::intersect_halfplanes_2d;
-	using chalc::multifiltration::intersect_staircases_2d;
-	using chalc::multifiltration::intersect_upper_sets_nd;
-	using chalc::multifiltration::is_feasible_point;
-	using chalc::multifiltration::LinearConstraints;
-	using chalc::multifiltration::pairwise_disks_compatible;
-	using chalc::multifiltration::pareto_minimal;
-	using chalc::multifiltration::problem_scale;
-	using chalc::multifiltration::project_onto_ball_poly_nd;
-	using chalc::multifiltration::project_onto_ball_poly_nd_with_point;
-	using chalc::multifiltration::solve_affine_subspace;
-	using chalc::multifiltration::solve_ball_feasibility_nd;
+	using chalc::multiparameter::AlphaEngine;
+	using chalc::multiparameter::corners_from_curve_2d;
+	using chalc::multiparameter::delcech_three_ball_dist_nd;
+	using chalc::multiparameter::delcech_three_equal_ball_dist_nd;
+	using chalc::multiparameter::delcech_two_ball_dist_nd;
+	using chalc::multiparameter::DelCechEngine;
+	using chalc::multiparameter::DelRipsEngine;
+	using chalc::multiparameter::disks_intersect_2d;
+	using chalc::multiparameter::find_feasible_point_nd;
+	using chalc::multiparameter::intersect_halfplanes_2d;
+	using chalc::multiparameter::intersect_staircases_2d;
+	using chalc::multiparameter::intersect_upper_sets_nd;
+	using chalc::multiparameter::is_feasible_point;
+	using chalc::multiparameter::LinearConstraints;
+	using chalc::multiparameter::pairwise_disks_compatible;
+	using chalc::multiparameter::pareto_minimal;
+	using chalc::multiparameter::problem_scale;
+	using chalc::multiparameter::project_onto_ball_poly_nd;
+	using chalc::multiparameter::project_onto_ball_poly_nd_with_point;
+	using chalc::multiparameter::solve_affine_subspace;
+	using chalc::multiparameter::solve_ball_feasibility_nd;
 
-	m.doc() = "C++ core geometry kernels and engines for chalc.multifiltration.";
+	m.doc() = "C++ core geometry kernels and engines for chalc.multiparameter.";
 
 	auto make_linear_view = [](const std::optional<Eigen::MatrixXd>& eq_a,
 	                           const std::optional<Eigen::VectorXd>& eq_b,
@@ -620,7 +620,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			py::arg("direction"),
 			py::kw_only(),
 			py::arg("t_max") = std::nullopt,
-			py::arg("tol")   = 1e-10,
+			py::arg("tol")   = chalc::multiparameter::DEFAULT_RAY_BISECT_TOL,
 			py::call_guard<py::gil_scoped_release>()
 		)
 		.def(

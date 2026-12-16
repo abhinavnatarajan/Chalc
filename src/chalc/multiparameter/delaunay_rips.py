@@ -1,6 +1,6 @@
 r"""Multiparameter chromatic Delaunay--Rips filtration.
 
-Implements :class:`ChromaticDelRipsMultifiltration`, the multiparameter chromatic
+Implements :class:`MultiparameterChromaticDelRips`, the multiparameter chromatic
 Delaunay--Rips filtration, using the radius convention matching
 :func:`chalc.chromatic.delaunay_rips`. Because both the pairwise Vietoris--Rips edge
 condition and the boundary Voronoi condition decompose over edges, every simplex of
@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from chalc.multifiltration import ChromaticMultifiltration, _core, _validate_points_and_colours
+from . import _core
+from .base import MultiparameterChromaticFiltration, _validate_points_and_colours
 
 if TYPE_CHECKING:
 	from collections.abc import Sequence
@@ -20,10 +21,10 @@ if TYPE_CHECKING:
 	import numpy as np
 	from numpy.typing import ArrayLike
 
-__all__ = ["ChromaticDelRipsMultifiltration"]
+__all__ = ["MultiparameterChromaticDelRips"]
 
 
-class ChromaticDelRipsMultifiltration(ChromaticMultifiltration):
+class MultiparameterChromaticDelRips(MultiparameterChromaticFiltration):
 	r"""Multiparameter chromatic Delaunay--Rips filtration.
 
 	Uses the radius convention matching :func:`chalc.chromatic.delaunay_rips`: an edge
@@ -55,7 +56,7 @@ class ChromaticDelRipsMultifiltration(ChromaticMultifiltration):
 
 		Raises:
 			ValueError: If ``points`` or ``colours`` fails validation (see
-				:class:`ChromaticMultifiltration`).
+				:class:`MultiparameterChromaticFiltration`).
 		"""
 		points_f64, unique_colours, canonical_colours = _validate_points_and_colours(
 			points, colours

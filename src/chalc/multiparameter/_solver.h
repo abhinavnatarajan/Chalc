@@ -4,7 +4,7 @@
 #include <optional>
 #include <utility>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 // -----------------------------------------------------------------------------
 // Tolerances for the convex ball-and-polyhedron feasibility / projection solver
@@ -165,4 +165,4 @@ auto project_onto_ball_poly_nd(
 	const LinearConstraints&                 linear = {}
 ) -> double;
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter

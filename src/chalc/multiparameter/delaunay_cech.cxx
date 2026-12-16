@@ -1,16 +1,15 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <chalc/chromatic/chromatic.h>
 #include <chalc/geometry/linear_algebra.h>
-#include <chalc/multifiltration/_solver.h>
-#include <chalc/multifiltration/delaunay_cech.h>
+#include <chalc/multiparameter/_solver.h>
+#include <chalc/multiparameter/delaunay_cech.h>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <utility>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 namespace {
 
@@ -81,8 +80,8 @@ auto two_ball_dist_local_2d(
 	const double           radius_b
 ) noexcept -> double {
 	constexpr double inf = std::numeric_limits<double>::infinity();
-	if (!(radius_a > 0.0 && radius_b > 0.0 &&
-	      (radius_a + radius_b) * (1.0 + GEOM_TOL) >= center_dist)) {
+	if (radius_a <= 0.0 || radius_b <= 0.0 ||
+	    (radius_a + radius_b) * (1.0 + GEOM_TOL) < center_dist) {
 		return inf;
 	}
 
@@ -104,9 +103,10 @@ auto two_ball_dist_local_2d(
 
 		// Lens corners on S_a \cap S_b lie at (chord_x, +/- chord_h).
 		const double chord_x =
-			(radius_a * radius_a - radius_b * radius_b + center_dist * center_dist) /
+			((radius_a * radius_a) - (radius_b * radius_b) + (center_dist * center_dist)) /
 			(2.0 * center_dist);
-		const double chord_h = std::sqrt(std::max(0.0, radius_a * radius_a - chord_x * chord_x));
+		const double chord_h =
+			std::sqrt(std::max(0.0, (radius_a * radius_a) - (chord_x * chord_x)));
 		const Eigen::Vector2d corner_pos(chord_x, chord_h);
 		const Eigen::Vector2d corner_neg(chord_x, -chord_h);
 		best_dist =
@@ -162,10 +162,10 @@ auto three_ball_circle_candidate(
 	const Eigen::VectorXd axis_unit = axis_vec / center_dist;
 	const double          r_i_sq    = radius_i * radius_i;
 	const double          plane_offset =
-		(r_i_sq - radius_j * radius_j + center_dist * center_dist) / (2.0 * center_dist);
-	const double          offset_sq  = plane_offset * plane_offset;
-	const double          rho_sq     = r_i_sq - offset_sq;
-	const Eigen::VectorXd circle_mid = center_i + plane_offset * axis_unit;
+		(r_i_sq - (radius_j * radius_j) + (center_dist * center_dist)) / (2.0 * center_dist);
+	const double    offset_sq  = plane_offset * plane_offset;
+	const double    rho_sq     = r_i_sq - offset_sq;
+	Eigen::VectorXd circle_mid = center_i + plane_offset * axis_unit;
 	if (rho_sq <= GEOM_TOL * std::max(r_i_sq, offset_sq)) {
 		// Tangent spheres intersect at the single point `circle_mid`.
 		return circle_mid;
@@ -208,8 +208,8 @@ auto three_ball_triple_sphere_dist(
 	Eigen::Matrix2d       gram;
 	gram << gram_11, gram_12, gram_12, gram_22;
 	const Eigen::Vector2d foot_rhs(
-		0.5 * (gram_11 + r0 * r0 - r1 * r1),
-		0.5 * (gram_22 + r0 * r0 - r2 * r2)
+		0.5 * (gram_11 + (r0 * r0) - (r1 * r1)),
+		0.5 * (gram_22 + (r0 * r0) - (r2 * r2))
 	);
 
 	const auto foot_coeffs = chalc::geometry::solve_gram_2x2(gram, foot_rhs, DET_TOL);
@@ -267,7 +267,7 @@ auto intersect_1d_balls(
 		max_radius          = std::max(max_radius, radius);
 	}
 	const double scale = std::max({max_radius, std::abs(hi_end - lo_end), MIN_SCALE});
-	if (lo_end > hi_end + GEOM_TOL * scale) {
+	if (lo_end > hi_end + (GEOM_TOL * scale)) {
 		return std::nullopt;
 	}
 	return std::make_pair(lo_end, hi_end);
@@ -336,8 +336,8 @@ auto delcech_two_ball_dist_nd_scalar(
 	constexpr double      inf         = std::numeric_limits<double>::infinity();
 	const Eigen::VectorXd diff_ab     = center_b - center_a;
 	const double          center_dist = diff_ab.norm();
-	if (!(radius_a > 0.0 && radius_b > 0.0 &&
-	      (radius_a + radius_b) * (1.0 + GEOM_TOL) >= center_dist)) {
+	if (radius_a <= 0.0 || radius_b <= 0.0 ||
+	    (radius_a + radius_b) * (1.0 + GEOM_TOL) < center_dist) {
 		return inf;
 	}
 
@@ -640,7 +640,7 @@ auto delcech_three_equal_ball_dist_nd(
 	const double tol_sq_factor = (1.0 + GEOM_TOL) * (1.0 + GEOM_TOL);
 	for (Eigen::Index sample_idx = 0; sample_idx < num_samples; ++sample_idx) {
 		const double radius = radii_arr[sample_idx];
-		if (!(radius > 0.0 && 2.0 * radius * (1.0 + GEOM_TOL) >= max_pair_dist)) {
+		if (radius <= 0.0 || 2.0 * radius * (1.0 + GEOM_TOL) < max_pair_dist) {
 			continue;
 		}
 		if (radius * (1.0 + GEOM_TOL) >= max_dist_to_target) {
@@ -657,10 +657,10 @@ auto delcech_three_equal_ball_dist_nd(
 			if (!item.active) {
 				continue;
 			}
-			if (item.other_center_dist_sq[0] + 2.0 * radius * item.other_center_dot_rad[0] +
+			if (item.other_center_dist_sq[0] + (2.0 * radius * item.other_center_dot_rad[0]) +
 			            radius_sq <=
 			        r_tol_sq &&
-			    item.other_center_dist_sq[1] + 2.0 * radius * item.other_center_dot_rad[1] +
+			    item.other_center_dist_sq[1] + (2.0 * radius * item.other_center_dot_rad[1]) +
 			            radius_sq <=
 			        r_tol_sq) {
 				best_dist = std::min(best_dist, std::abs(item.dist_to_target - radius));
@@ -677,7 +677,7 @@ auto delcech_three_equal_ball_dist_nd(
 				continue;
 			}
 			const double rho = std::sqrt(std::max(0.0, rho_sq));
-			if (item.mid_to_third_sq + 2.0 * rho * item.mid_to_third_dot_rad + rho * rho <=
+			if (item.mid_to_third_sq + (2.0 * rho * item.mid_to_third_dot_rad) + (rho * rho) <=
 			    r_tol_sq) {
 				best_dist = std::min(
 					best_dist,
@@ -702,61 +702,7 @@ auto delcech_three_equal_ball_dist_nd(
 }
 
 DelCechEngine::DelCechEngine(Eigen::MatrixXd points, std::vector<Colour> colours) :
-	ChromaticMultifiltrationBase(std::move(points), std::move(colours)) {
-	// Extract the monochromatic subcomplex of `base_complex_` and compute its
-	// 1-parameter Čech radii in parallel in-place, avoiding computing 1-parameter
-	// miniballs on polychromatic simplices that are never needed by DelCechEngine.
-	const Index num_points = base_complex_.num_vertices();
-	const Index max_dim    = base_complex_.dimension();
-
-	Filtration mono_subcomplex(num_points, max_dim);
-	for (Index vert = 0; vert < num_points; ++vert) {
-		mono_subcomplex.set_vertex_colour(vert, colours_[vert]);
-	}
-
-	std::vector<std::vector<Index>> mono_to_base_id(static_cast<size_t>(max_dim) + 1);
-	for (Index dim = 1; dim <= max_dim; ++dim) {
-		const Index count = base_complex_.size_in_dimension(dim);
-		for (Index id = 0; id < count; ++id) {
-			if (std::popcount(base_complex_.colours_at(dim, id)) == 1) {
-				const auto [mono_id, inserted] =
-					mono_subcomplex.add_simplex_sorted_unchecked(verts_of(dim, id), 0.0);
-				if (inserted) {
-					if (mono_to_base_id[dim].size() <= mono_id) {
-						mono_to_base_id[dim].resize(static_cast<size_t>(mono_id) + 1, INVALID_IDX);
-					}
-					mono_to_base_id[dim][mono_id] = id;
-				}
-			}
-		}
-	}
-	mono_subcomplex.propagate_colours();
-	chalc::intersect_with_cech_parallel<ArithmeticPrecision::DOUBLE>(mono_subcomplex, points_);
-
-	// Copy the computed monochromatic Čech radii back into a dense table
-	// indexed by `base_complex_` IDs (leaving polychromatic entries as NaN).
-	constexpr double nan_val = std::numeric_limits<double>::quiet_NaN();
-	mono_radius_by_dim_.resize(static_cast<size_t>(max_dim) + 1);
-	for (Index dim = 1; dim <= max_dim; ++dim) {
-		mono_radius_by_dim_[dim].assign(base_complex_.size_in_dimension(dim), nan_val);
-		const Index mono_count = mono_subcomplex.size_in_dimension(dim);
-		for (Index mono_id = 0; mono_id < mono_count; ++mono_id) {
-			Index base_id = INVALID_IDX;
-			if (mono_id < mono_to_base_id[dim].size()) {
-				base_id = mono_to_base_id[dim][mono_id];
-			}
-			if (base_id == INVALID_IDX) {
-				// Face inserted implicitly while adding a higher-dimensional
-				// monochromatic simplex.
-				const auto verts = mono_subcomplex.vertex_idxs_at(dim, mono_id);
-				base_id          = base_complex_.find_simplex_sorted_unchecked(verts);
-			}
-			if (base_id != INVALID_IDX) {
-				mono_radius_by_dim_[dim][base_id] = mono_subcomplex.value_at(dim, mono_id);
-			}
-		}
-	}
-}
+	ChromaticMultifiltrationBase(std::move(points), std::move(colours), BaseComplexKind::DelCech) {}
 
 auto DelCechEngine::get_mono_radius(
 	const Index                  dim,
@@ -764,34 +710,10 @@ auto DelCechEngine::get_mono_radius(
 	const std::span<const Index> verts
 ) const -> std::optional<double> {
 	(void)verts;
-	if (dim == 0 || dim >= mono_radius_by_dim_.size()) {
+	if (dim == 0 || std::popcount(base_complex_.colours_at(dim, id)) != 1) {
 		return std::nullopt;
 	}
-	const double mono_radius = mono_radius_by_dim_[dim][id];
-	if (std::isnan(mono_radius)) {
-		return std::nullopt;
-	}
-	return mono_radius;
-}
-
-auto DelCechEngine::diagonal_birth_time(const Index dim, const Index id) const noexcept
-	-> std::optional<double> {
-	if (dim == 0) {
-		return 0.0;
-	}
-	if (dim < mono_radius_by_dim_.size()) {
-		const double mono_radius = mono_radius_by_dim_[dim][id];
-		if (!std::isnan(mono_radius)) {
-			return mono_radius;
-		}
-	}
-	if (dim == 1) {
-		const auto verts = verts_of(1, id);
-		return 0.5 * (points_.col(static_cast<Eigen::Index>(verts[0])) -
-		              points_.col(static_cast<Eigen::Index>(verts[1])))
-		                 .norm();
-	}
-	return std::nullopt;
+	return base_complex_.value_at(dim, id);
 }
 
 auto DelCechEngine::closed_form_ray_birth_interior(
@@ -927,10 +849,14 @@ auto DelCechEngine::min_radius_for_colour(
 
 	// Case 3: 1D ambient space -> closed-form interval intersection.
 	if (ambient_dim == 1) {
-		const auto interval =
-			intersect_1d_balls(points_, verts, target_vert, [&](const Index vert) noexcept {
+		const auto interval = intersect_1d_balls(
+			points_,
+			verts,
+			target_vert,
+			[&](const Index vert) noexcept -> double {
 				return other_radii[colours_[vert]];
-			});
+			}
+		);
 		if (!interval.has_value()) {
 			return inf;
 		}
@@ -964,11 +890,8 @@ auto DelCechEngine::is_born_interior(
 	const Eigen::Ref<const Eigen::VectorXd>& radii
 ) const -> bool {
 	// Fast path 1: precomputed monochromatic 1-parameter Čech radius.
-	if (dim < mono_radius_by_dim_.size()) {
-		const double mono_radius = mono_radius_by_dim_[dim][id];
-		if (!std::isnan(mono_radius)) {
-			return radii[colours_[verts[0]]] * (1.0 + GEOM_TOL) >= mono_radius;
-		}
+	if (std::popcount(base_complex_.colours_at(dim, id)) == 1) {
+		return radii[colours_[verts[0]]] * (1.0 + GEOM_TOL) >= base_complex_.value_at(dim, id);
 	}
 
 	// Fast path 2: edges overlap iff r_0 + r_1 >= ||x_0 - x_1||.
@@ -988,7 +911,7 @@ auto DelCechEngine::is_born_interior(
 				   points_,
 				   verts,
 				   INVALID_IDX,
-				   [&](const Index vert) noexcept {
+				   [&](const Index vert) noexcept -> double {
 					   return radii[colours_[vert]];
 				   }
 		).has_value();
@@ -1114,4 +1037,4 @@ auto DelCechEngine::grid_corners_pair(
 	return grid_corners_pair_generic(dim, id, verts, col_0, col_1, axis_0, axis_1);
 }
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter

@@ -137,7 +137,7 @@ minimum-version = "build-system.requires"
 build.verbose = true
 cmake.build-type = "Release"
 cmake.define = { VCPKG_BUILD_TYPE = "Release" }
-logging.level = "DEBUG"
+logging.level = "INFO"
 build-dir = "build/{wheel_tag}"
 sdist.exclude = [
 	".github/",
@@ -154,3 +154,13 @@ experimental = true
 [tool.tombi.format.rules]
 indent-style = "tab"
 line-width = 100
+
+[tool.uv]
+cache-keys = [
+	{ file = "pyproject.toml" },
+	{ file = "CMakeLists.txt" },
+	{ file = "vcpkg.json" },
+	{ file = "src/**/*.cxx" },
+	{ file = "src/**/*.h" },
+	{ file = "src/**/*.hpp" },
+]

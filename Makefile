@@ -1,5 +1,5 @@
-# This makefile is used to generate type stubs for chalc.chromatic and chalc.filtration.
-# Put it first so that "make" without argument is like "make stubs".
+# This makefile is used to build chalc, generate type stubs, and build docs/packages.
+# Put install first so that "make" without argument builds the editable package, stubs, and lockfiles.
 install: dev stubs lock
 
 dev: # install editable project + dev/docs/test dependencies
@@ -29,6 +29,8 @@ stubs: dev # stubs
 	uv run python -m pybind11_stubgen chalc.chromatic --numpy-array-use-type-var --output-dir ./src
 	@echo 'Generating stubs for chalc.filtration'
 	uv run python -m pybind11_stubgen chalc.filtration --numpy-array-use-type-var --output-dir ./src
+	@echo 'Generating stubs for chalc.multiparameter._core'
+	uv run python -m pybind11_stubgen chalc.multiparameter._core --numpy-array-use-type-var --output-dir ./src
 
 docs: stubs
 	$(MAKE) -C docs html
@@ -36,7 +38,9 @@ docs: stubs
 all: install wheel sdist docs
 
 clean:
-	rm src/chalc/chromatic.pyi src/chalc/filtration.pyi
-	$(MAKE) -C docs clean
+	rm -f src/chalc/chromatic.pyi src/chalc/filtration.pyi src/chalc/multiparameter/_core.pyi
+	rm -rf docs/build docs/source/autoapi
+	rm -rf build dist _skbuild
+	-uv pip uninstall chalc
 
-.PHONY: install dev upgrade lock wheel sdist tests tests-gudhi stubs clean
+.PHONY: install dev upgrade lock wheel sdist tests tests-gudhi stubs docs all clean

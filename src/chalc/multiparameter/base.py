@@ -1,44 +1,9 @@
-r"""Multiparameter chromatic alpha, Delaunay--Čech, and Delaunay--Rips filtrations.
+r"""Base class and shared validation helpers for multiparameter chromatic filtrations.
 
-This package implements continuous multiparameter chromatic filtrations for a finite
-point cloud :math:`X \subset \mathbb{R}^d` equipped with a colour assignment
-:math:`\mu : X \to \{0, \dots, s - 1\}`:
-
-* :class:`ChromaticAlphaMultifiltration`:
-  :math:`\mathcal{A}_{\mathbf{r}}(X, \mu) =
-  \mathrm{Nerve}\{D(x, r_{\mu(x)}) \cap \mathrm{Vor}(x, X_{\mu(x)})\}_{x \in X}`,
-  where :math:`D(x, r)` is the closed Euclidean ball of radius :math:`r` centered at
-  :math:`x`, :math:`X_c = \mu^{-1}(c)` is the subset of points of colour :math:`c`, and
-  :math:`\mathrm{Vor}(x, X_c)` is the Voronoi cell of :math:`x` within :math:`X_c`.
-* :class:`ChromaticDelCechMultifiltration`:
-  :math:`\mathrm{Del\check{C}}_{\mathbf{r}}(X, \mu) =
-  \check{C}_{\mathbf{r}}(X, \mu) \cap \mathcal{A}_{\infty \mathbf{q}}(X, \mu)`,
-  where :math:`\check{C}_{\mathbf{r}}(X, \mu) = \mathrm{Nerve}\{D(x, r_{\mu(x)})\}_{x \in X}`
-  and :math:`\mathcal{A}_{\infty \mathbf{q}}(X, \mu)` restricts the boundary
-  (:math:`r_c = 0` for some colour :math:`c`) to match the chromatic alpha complex.
-* :class:`ChromaticDelRipsMultifiltration`:
-  :math:`\mathrm{DelVR}_{\mathbf{r}}(X, \mu) =
-  \mathrm{VR}^{\mathrm{rad}}_{\mathbf{r}}(X, \mu) \cap \mathcal{A}_{\infty \mathbf{q}}(X, \mu)`,
-  using the radius convention (matching :func:`chalc.chromatic.delaunay_rips`) in which an
-  edge :math:`\{x, y\}` enters when :math:`\|x - y\|_2 \le r_{\mu(x)} + r_{\mu(y)}`.
-
-Because polychromatic simplices have continuously multi-critical birth regions in
-:math:`\mathbb{R}_{\ge 0}^s`, each filtration exposes two complementary interfaces:
-
-1. **Exact continuous oracle:** :meth:`ChromaticMultifiltration.is_born`,
-   :meth:`ChromaticMultifiltration.filtration_at`, and
-   :meth:`ChromaticMultifiltration.slice_along_ray` evaluate membership at arbitrary
-   parameter vectors :math:`\mathbf{r} \in \mathbb{R}^s` or along rays
-   :math:`t \mapsto t\mathbf{q}`.
-2. **Grid discretization for multiparameter persistence:**
-   :meth:`ChromaticMultifiltration.to_multicritical_grid` extracts the exact
-   Pareto-minimal critical birth corners on a finite coordinate grid, and
-   :meth:`ChromaticMultifiltration.to_multipers` /
-   :meth:`ChromaticMultifiltration.to_rivet_bifiltration` export directly to
-   ``multipers`` (``kcritical=True`` ``SimplexTreeMulti``) or RIVET.
-
-All geometric predicates, ray slicing, and grid discretization run in C++ via
-:mod:`chalc.multifiltration._core`.
+Defines :class:`MultiparameterChromaticFiltration`, the common Python wrapper shared by
+:class:`~chalc.multiparameter.alpha.MultiparameterChromaticAlpha`,
+:class:`~chalc.multiparameter.delaunay_cech.MultiparameterChromaticDelCech`, and
+:class:`~chalc.multiparameter.delaunay_rips.MultiparameterChromaticDelRips`.
 """
 
 from __future__ import annotations
@@ -57,14 +22,11 @@ if TYPE_CHECKING:
 	from chalc.filtration import Filtration
 
 __all__ = [
-	"ChromaticAlphaMultifiltration",
-	"ChromaticDelCechMultifiltration",
-	"ChromaticDelRipsMultifiltration",
-	"ChromaticMultifiltration",
+	"MultiparameterChromaticFiltration",
+	"PointArray",
+	"SimplexTuple",
+	"Vector",
 ]
-
-_DIM_2D = 2
-_BIPARAM = 2
 
 # A (d, n) float64 array whose columns are n points in R^d.
 type PointArray = np.ndarray[tuple[int, int], np.dtype[np.float64]]
@@ -105,7 +67,7 @@ def _validate_points_and_colours(
 			or ``colours`` is not 1D of length ``points.shape[1]``.
 	"""
 	points_f64 = np.asarray(points, dtype=np.float64)
-	if points_f64.ndim != _DIM_2D:
+	if points_f64.ndim != 2:  # ruff: ignore[PLR2004]
 		msg = f"Expected 2D points array of shape (d, n), got shape {points_f64.shape}."
 		raise ValueError(msg)
 	if points_f64.shape[0] == 0:
@@ -128,17 +90,17 @@ def _validate_points_and_colours(
 	return points_f64, unique_colours, canonical_colours
 
 
-class ChromaticMultifiltration:
+class MultiparameterChromaticFiltration:
 	r"""Base class for multiparameter chromatic filtrations on ``Del(X, mu)``.
 
 	Given a finite coloured point cloud :math:`(X, \mu)` in :math:`\mathbb{R}^d` with
 	:math:`s` distinct colours, the underlying simplicial complex at infinite radii is
 	the chromatic Delaunay triangulation :math:`\mathrm{Del}(X, \mu)`. Concrete
-	subclasses (:class:`ChromaticAlphaMultifiltration`,
-	:class:`ChromaticDelCechMultifiltration`, and
-	:class:`ChromaticDelRipsMultifiltration`) wrap their corresponding C++ engines in
-	:mod:`chalc.multifiltration._core`, while sharing input validation, properties, and
-	``multipers`` / RIVET export from this base class.
+	subclasses (:class:`~chalc.multiparameter.alpha.MultiparameterChromaticAlpha`,
+	:class:`~chalc.multiparameter.delaunay_cech.MultiparameterChromaticDelCech`, and
+	:class:`~chalc.multiparameter.delaunay_rips.MultiparameterChromaticDelRips`) wrap
+	their corresponding C++ engines in :mod:`chalc.multiparameter._core`, while sharing
+	input validation, properties, and ``multipers`` / RIVET export from this base class.
 	"""
 
 	def __init__(
@@ -373,7 +335,7 @@ class ChromaticMultifiltration:
 		Raises:
 			ValueError: If :attr:`num_parameters` is not equal to 2 or ``grid`` is invalid.
 		"""
-		if self._num_parameters != _BIPARAM:
+		if self._num_parameters != 2:  # ruff: ignore[PLR2004]
 			msg = "RIVET bifiltration export requires exactly 2 parameters (colours)."
 			raise ValueError(msg)
 		critical = self.to_multicritical_grid(grid, as_indices=False)
@@ -432,8 +394,3 @@ class ChromaticMultifiltration:
 		axis_1: Vector,
 	) -> list[tuple[int, ...]]:
 		return self._engine.grid_corners_pair_generic(verts, col_0, col_1, axis_0, axis_1)
-
-
-from .alpha import ChromaticAlphaMultifiltration  # noqa: E402
-from .delaunay_cech import ChromaticDelCechMultifiltration  # noqa: E402
-from .delaunay_rips import ChromaticDelRipsMultifiltration  # noqa: E402

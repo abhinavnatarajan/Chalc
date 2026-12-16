@@ -110,27 +110,24 @@ target_link_libraries(
         CGAL::TBB_support
 )
 add_library(
-    _multifiltration
+    _multiparameter
     STATIC
-    src/chalc/multifiltration/_solver.cxx
-    src/chalc/multifiltration/grid.cxx
-    src/chalc/multifiltration/base.cxx
-    src/chalc/multifiltration/delaunay_rips.cxx
-    src/chalc/multifiltration/delaunay_cech.cxx
-    src/chalc/multifiltration/alpha.cxx
+    src/chalc/multiparameter/_solver.cxx
+    src/chalc/multiparameter/grid.cxx
+    src/chalc/multiparameter/base.cxx
+    src/chalc/multiparameter/delaunay_rips.cxx
+    src/chalc/multiparameter/delaunay_cech.cxx
+    src/chalc/multiparameter/alpha.cxx
 )
-target_include_directories(_multifiltration PUBLIC src)
+target_include_directories(_multiparameter PUBLIC src)
 target_link_libraries(
-    _multifiltration
-    PUBLIC
-        _chromatic
-        Eigen3::Eigen
-        NLopt::nlopt
+    _multiparameter
+    PUBLIC _chromatic Eigen3::Eigen NLopt::nlopt
 )
 set_target_properties(
     _filtration
     _chromatic
-    _multifiltration
+    _multiparameter
     PROPERTIES POSITION_INDEPENDENT_CODE ON
 )
 
@@ -139,12 +136,16 @@ pybind11_add_module(filtration MODULE src/chalc/filtration_py.cxx)
 target_link_libraries(filtration PRIVATE _filtration)
 pybind11_add_module(chromatic MODULE src/chalc/chromatic_py.cxx)
 target_link_libraries(chromatic PRIVATE _chromatic)
-pybind11_add_module(_core MODULE src/chalc/multifiltration/_core_py.cxx)
-target_link_libraries(_core PRIVATE _multifiltration)
+pybind11_add_module(_core MODULE src/chalc/multiparameter/_core_py.cxx)
+target_link_libraries(_core PRIVATE _multiparameter)
 
 install(TARGETS filtration RUNTIME_DEPENDENCY_SET vcpkg_libs DESTINATION .)
 install(TARGETS chromatic RUNTIME_DEPENDENCY_SET vcpkg_libs DESTINATION .)
-install(TARGETS _core RUNTIME_DEPENDENCY_SET vcpkg_libs DESTINATION multifiltration)
+install(
+    TARGETS _core
+    RUNTIME_DEPENDENCY_SET vcpkg_libs
+    DESTINATION multiparameter
+)
 if(USING_VCPKG AND WIN32)
     file(
         GLOB VCPKG_SHARED_LIBRARIES

@@ -1,6 +1,6 @@
 r"""Multiparameter chromatic alpha filtration and Voronoi-polyhedron geometry helpers.
 
-Implements :class:`ChromaticAlphaMultifiltration`, the multiparameter chromatic alpha
+Implements :class:`MultiparameterChromaticAlpha`, the multiparameter chromatic alpha
 filtration:
 
 .. math::
@@ -15,19 +15,15 @@ For any simplex :math:`\sigma \in \mathrm{Del}(X, \mu)`, every witness point
 polyhedron :math:`P(\sigma)` defined by same-colour equidistance hyperplanes (linear
 equalities) and Voronoi-neighbour separating halfspaces (linear inequalities). All
 Voronoi-polyhedron construction, affine reduction, closed-form curves, and grid/ray
-engines run in C++ via :mod:`chalc.multifiltration._core`.
+engines run in C++ via :mod:`chalc.multiparameter._core`.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from chalc.multifiltration import (
-	ChromaticMultifiltration,
-	SimplexTuple,
-	_core,
-	_validate_points_and_colours,
-)
+from . import _core
+from .base import MultiparameterChromaticFiltration, SimplexTuple, _validate_points_and_colours
 
 if TYPE_CHECKING:
 	from collections.abc import Sequence
@@ -35,13 +31,13 @@ if TYPE_CHECKING:
 	import numpy as np
 	from numpy.typing import ArrayLike
 
-__all__ = ["ChromaticAlphaMultifiltration"]
+__all__ = ["MultiparameterChromaticAlpha"]
 
 _solve_affine_subspace = _core.solve_affine_subspace
 _intersect_halfplanes_2d = _core.intersect_halfplanes_2d
 
 
-class ChromaticAlphaMultifiltration(ChromaticMultifiltration):
+class MultiparameterChromaticAlpha(MultiparameterChromaticFiltration):
 	r"""Multiparameter chromatic alpha filtration.
 
 	For a finite coloured point cloud :math:`(X, \mu)` in :math:`\mathbb{R}^d` with
@@ -76,7 +72,7 @@ class ChromaticAlphaMultifiltration(ChromaticMultifiltration):
 
 		Raises:
 			ValueError: If ``points`` or ``colours`` fails validation (see
-				:class:`ChromaticMultifiltration`).
+				:class:`MultiparameterChromaticFiltration`).
 		"""
 		points_f64, unique_colours, canonical_colours = _validate_points_and_colours(
 			points, colours

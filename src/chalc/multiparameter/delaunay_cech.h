@@ -1,10 +1,10 @@
 #pragma once
 
 #include <Eigen/Core>
-#include <chalc/multifiltration/base.h>
+#include <chalc/multiparameter/base.h>
 #include <vector>
 
-namespace chalc::multifiltration {
+namespace chalc::multiparameter {
 
 // Test whether a finite family of closed Euclidean disks D(c_k, r_k) in R^2
 // has non-empty common intersection, using the exact finite witness criterion:
@@ -94,16 +94,22 @@ auto delcech_three_equal_ball_dist_nd(
 // A simplex sigma in Del(X, mu) is born in the interior regime (all present
 // colour radii strictly positive) iff the closed Euclidean balls
 // { D(x_v, r_{mu(v)}) : v in sigma } have non-empty common intersection.
-// During construction, exact 1-parameter Čech birth radii are precomputed for
-// monochromatic simplices only (via in-place `intersect_with_cech_parallel`).
-// Interior queries and grid sweeps dispatch closed-form 1D, 2D-disk, 2-ball,
-// and 3-ball KKT formulas before falling back to NLopt SLSQP (`_solver.h`) for
-// general d >= 3 configurations without a singleton colour.
+// During construction, `base_complex_` is populated once via
+// `chalc::delaunay_cech_parallel<DOUBLE>` (BaseComplexKind::DelCech), giving
+// exact 1-parameter Čech birth radii directly on `base_complex_` for both
+// monochromatic fast paths and polychromatic diagonal birth bounds t*(sigma)
+// used in grid pruning. Interior queries and grid sweeps dispatch closed-form
+// 1D, 2D-disk, 2-ball, and 3-ball KKT formulas before falling back to NLopt
+// SLSQP (`_solver.h`) for general d >= 3 configurations without a singleton colour.
 class DelCechEngine final : public ChromaticMultifiltrationBase {
   public:
+	// Construct the multiparameter Delaunay--Čech engine on the full 1-parameter
+	// chromatic Delaunay--Čech filtration `delaunay_cech_parallel<DOUBLE>`.
 	DelCechEngine(Eigen::MatrixXd points, std::vector<Colour> colours);
 
   protected:
+	// Interior membership test checking whether {D(x_v, r_{mu(v)}) : v in verts}
+	// has non-empty common intersection. Precondition: `verts == verts_of(dim, id)`.
 	[[nodiscard]]
 	auto is_born_interior(
 		Index                                    dim,
@@ -112,13 +118,26 @@ class DelCechEngine final : public ChromaticMultifiltrationBase {
 		const Eigen::Ref<const Eigen::VectorXd>& radii
 	) const -> bool override;
 
+	// Return the precomputed 1-parameter Čech radius from `base_complex_` if
+	// simplex `(dim, id)` is monochromatic (`dim >= 1`), or std::nullopt otherwise.
 	[[nodiscard]]
 	auto get_mono_radius(Index dim, Index id, std::span<const Index> verts) const
 		-> std::optional<double> override;
 
+	// Return the exact 1-parameter diagonal Čech birth time t*(sigma) stored on
+	// `base_complex_` (0.0 for vertices, `base_complex_.value_at(dim, id)` for dim >= 1).
 	[[nodiscard]]
-	auto diagonal_birth_time(Index dim, Index id) const noexcept -> std::optional<double> override;
+	auto diagonal_birth_time(Index dim, Index id) const noexcept -> std::optional<double> override {
+		if (dim == 0) {
+			return 0.0;
+		}
+		return base_complex_.value_at(dim, id);
+	}
 
+	// Exact closed-form interior ray birth for monochromatic simplices and
+	// bichromatic edges; returns std::nullopt for higher-dimensional polychromatic
+	// simplices so `ray_birth_interior` bisects using closed-form ball predicates.
+	// Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto closed_form_ray_birth_interior(
 		Index                                    dim,
@@ -127,6 +146,10 @@ class DelCechEngine final : public ChromaticMultifiltrationBase {
 		const Eigen::Ref<const Eigen::VectorXd>& ray_dir
 	) const -> std::optional<double> override;
 
+	// Pick a singleton colour appearing on exactly one vertex of `verts` (preferring
+	// the longest grid axis) to eliminate via Euclidean ball projection, or
+	// std::nullopt if every present colour has multiplicity >= 2.
+	// Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto pick_drop_colour(
 		Index                               dim,
@@ -136,6 +159,9 @@ class DelCechEngine final : public ChromaticMultifiltrationBase {
 		const std::vector<Eigen::VectorXd>& axes
 	) const -> std::optional<Colour> override;
 
+	// Compute the exact minimum birth radius for a singleton colour `target_col`
+	// via closed-form 1D/edge/2-ball/3-ball projection (or SLSQP for >= 4 other
+	// vertices). Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto min_radius_for_colour(
 		Index                                      dim,
@@ -145,6 +171,9 @@ class DelCechEngine final : public ChromaticMultifiltrationBase {
 		const std::array<double, MAX_NUM_COLOURS>& other_radii
 	) const -> std::optional<double> override;
 
+	// Closed-form 2-colour grid sweeps for bichromatic edges, (2, 1) triangles,
+	// and (3, 1) tetrahedra; falls back to `grid_corners_pair_generic` otherwise.
+	// Precondition: `(dim, id)` corresponds to sorted `verts` in `base_complex_`.
 	[[nodiscard]]
 	auto grid_corners_pair(
 		Index                                    dim,
@@ -174,11 +203,6 @@ class DelCechEngine final : public ChromaticMultifiltrationBase {
 		std::span<const Index>              verts,
 		const std::vector<Eigen::VectorXd>* axes = nullptr
 	) const -> std::optional<SingletonColourInfo>;
-
-	// Precomputed 1-parameter Čech birth radii for monochromatic simplices,
-	// indexed as `mono_radius_by_dim_[dim][dense_id]` (NaN for polychromatic
-	// simplices).
-	std::vector<std::vector<double>> mono_radius_by_dim_;
 };
 
-}  // namespace chalc::multifiltration
+}  // namespace chalc::multiparameter
