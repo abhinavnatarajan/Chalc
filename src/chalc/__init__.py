@@ -20,7 +20,7 @@ if platform.system() == "Windows":
 			).locate(),
 		).parent.resolve()
 		with _os.add_dll_directory(str(_bindir)):
-			from . import chromatic
+			from . import chromatic, multiparameter
 	else:
 		error_msg = (
 			"Could not find the required DLLs for chalc on Windows. "
@@ -29,8 +29,8 @@ if platform.system() == "Windows":
 		raise ImportError(error_msg)
 
 else:
-	from . import chromatic
+	from . import chromatic, multiparameter
 
-from . import morphisms, multiparameter, plotting
+from . import morphisms, plotting
 
 __all__ = ["chromatic", "filtration", "morphisms", "multiparameter", "plotting"]

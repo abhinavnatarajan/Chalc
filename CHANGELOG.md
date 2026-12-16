@@ -43,6 +43,10 @@ Changes since 16.0.0.
   - Finite grid discretization into Pareto-minimal critical birth grades
     (`to_multicritical_grid`), with direct export to `multipers`
     (`to_multipers`, `kcritical=True`) and RIVET (`to_rivet_bifiltration`).
+  - Keyword-only `max_num_threads: int | None = None` on all three constructors
+    (inherited as default, exposed via read-only `.max_num_threads`) and on
+    `filtration_at`, `slice_along_ray`, `to_multicritical_grid`, `to_multipers`,
+    and `to_rivet_bifiltration` (validating `max_num_threads > 0`).
 - Expose `chalc.chromatic.intersect_with_cech(filtration, points, *, max_num_threads=None, exact_precision=False)`
   to populate 1-parameter Čech filtration values in-place on an existing
   `Filtration` (unified with `delaunay_cech`).
@@ -111,8 +115,12 @@ Changes since 16.0.0.
   birth time $t^*(\sigma)$ pruning and bracket tightening; grid dimension drop
   ($s \to s - 1$) with monotonicity and `zero_frontier` pruning; lazy cached
   $(n, s)$ Voronoi boundary distance matrix; stack-allocated `GridTuple` and
-  lexicographic Pareto filtering; and flag-complex reduction for
-  `MultiparameterChromaticDelRips`.
+  lexicographic Pareto filtering; flag-complex reduction for
+  `MultiparameterChromaticDelRips`; and OneAPI TBB parallelism across
+  `to_multicritical_grid`, `slice_along_ray`, and `filtration_at` (concurrent
+  dimension `task_group` and fine-grained `parallel_for` with deterministic
+  output across thread counts, delivering ~3×–5.3× multi-core speedups on
+  2D/3D workloads).
 - **`ConstrainedMiniball` submodule (`1275bcc`)**: Add closed-form rank-1 and
   well-conditioned rank-2 fast paths in `solve_min_norm_double` and
   `solve_intermediate_exact`, pass `points`, `A`, and `b` by value with move
@@ -138,9 +146,10 @@ Changes since 16.0.0.
 
 ### Documentation and development
 
-- Update `docs/source/index.rst` and `docs/source/thread_safety.rst`, and
-  regenerate `.pyi` stubs (`src/chalc/chromatic.pyi`,
-  `src/chalc/filtration.pyi`, `src/chalc/multiparameter/_core.pyi`).
+- Update `docs/source/index.rst`, `docs/source/installation.rst` (adding
+  `NLopt`), and `docs/source/thread_safety.rst`, and regenerate `.pyi` stubs
+  (`src/chalc/chromatic.pyi`, `src/chalc/filtration.pyi`,
+  `src/chalc/multiparameter/_core.pyi`).
 - Add `[tool.uv] cache-keys` in `pyproject.toml`, expand `Makefile` (`stubs`
   now includes `chalc.multiparameter._core` and `clean` removes stubs, docs,
   wheels/builds, CMake cache, and the `.venv` editable install), and refine

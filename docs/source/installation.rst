@@ -37,6 +37,7 @@ Chalc is a C++ extension module for Python and has several additional dependenci
 3. `Computational Geometry Algorithms Library (CGAL) <https://www.cgal.org/>`_ library (tested with version 6.0.1).
 4. `Boost C++ libraries <https://www.boost.org/>`_ (``boost-unordered`` and ``boost-property-map``, tested with version 1.88.0+, plus transitive Boost headers through CGAL).
 5. `Intel OneAPI Threading Building Blocks (TBB) <https://www.threadingbuildingblocks.org/>`_ (tested with version 2022.1.0).
+6. `NLopt <https://nlopt.readthedocs.io/>`_ (tested with version 2.11.0).
 
 The recommended way to obtain and manage these dependencies is using vcpkg (see the build dependencies section).
 
@@ -117,8 +118,9 @@ If you do not have vcpkg installed, the build process will automatically downloa
         .. code-block:: powershell
 
             uv sync --verbose --group dev --group docs --group test --no-progress
-            uv run python -m pybind11_stubgen chalc.chromatic --numpy-array-use-type-var --output-dir ..\src
-            uv run python -m pybind11_stubgen chalc.filtration --numpy-array-use-type-var --output-dir ..\src
+            uv run python -m pybind11_stubgen chalc.chromatic --numpy-array-use-type-var --output-dir .\src
+            uv run python -m pybind11_stubgen chalc.filtration --numpy-array-use-type-var --output-dir .\src
+            uv run python -m pybind11_stubgen chalc.multiparameter._core --numpy-array-use-type-var --output-dir .\src
             uv lock
             uv export --locked --format pylock.toml --group dev --group docs --group test -o pylock.toml --quiet
 
