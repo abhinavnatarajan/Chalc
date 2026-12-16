@@ -46,7 +46,7 @@ auto dominated_by_frontier(
 	for (const GridTuple& frontier_pt: frontier) {
 		bool all_coords_le = true;
 		for (uint8_t pos = 0; pos < num_coords; ++pos) {
-			if (frontier_pt.coords[pos] > query.coords[pos]) {
+			if (frontier_pt[pos] > query[pos]) {
 				all_coords_le = false;
 				break;
 			}
@@ -97,15 +97,15 @@ auto intersect_staircases_2d(
 	std::vector<int> max_j_by_row(static_cast<size_t>(num_axis_0), 0);
 	for (const auto* corners_ptr: facet_corners) {
 		const auto& corners = *corners_ptr;
-		const int   first_i = corners[0].coords[0];
+		const int   first_i = corners[0][0];
 		for (int row_i = 0; row_i < first_i; ++row_i) {
 			max_j_by_row[static_cast<size_t>(row_i)] = num_axis_1;
 		}
 		const size_t num_corners = corners.size();
 		for (size_t pos = 0; pos < num_corners; ++pos) {
-			const int corner_i = corners[pos].coords[0];
-			const int corner_j = corners[pos].coords[1];
-			const int next_i   = (pos + 1 < num_corners) ? corners[pos + 1].coords[0] : num_axis_0;
+			const int corner_i = corners[pos][0];
+			const int corner_j = corners[pos][1];
+			const int next_i   = (pos + 1 < num_corners) ? corners[pos + 1][0] : num_axis_0;
 			for (int row_i = corner_i; row_i < next_i; ++row_i) {
 				auto& slot = max_j_by_row[static_cast<size_t>(row_i)];
 				slot       = std::max(corner_j, slot);
@@ -161,7 +161,7 @@ auto intersect_upper_sets_nd(const std::span<const std::vector<GridTuple>* const
 				GridTuple joined;
 				joined.size = num_params;
 				for (uint8_t coord = 0; coord < num_params; ++coord) {
-					joined.coords[coord] = std::max(pt_a.coords[coord], pt_b.coords[coord]);
+					joined[coord] = std::max(pt_a[coord], pt_b[coord]);
 				}
 				joins.push_back(joined);
 			}
@@ -243,7 +243,7 @@ auto corners_from_curve_2d(
 	if (swapped) {
 		std::ranges::reverse(corners);
 		for (GridTuple& corner: corners) {
-			std::swap(corner.coords[0], corner.coords[1]);
+			std::swap(corner[0], corner[1]);
 		}
 	}
 	return corners;

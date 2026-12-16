@@ -49,7 +49,7 @@ auto validate_colour_index(const int raw_colour, const char* arg_name) -> Colour
 auto grid_tuple_to_py_int(const GridTuple& corner) -> py::tuple {
 	py::tuple tuple(corner.size);
 	for (uint8_t pos = 0; pos < corner.size; ++pos) {
-		tuple[pos] = py::int_(corner.coords[pos]);
+		tuple[pos] = py::int_(corner[pos]);
 	}
 	return tuple;
 }
@@ -61,7 +61,7 @@ auto grid_tuple_to_py_float(const GridTuple& corner, const std::vector<Eigen::Ve
 	-> py::tuple {
 	py::tuple tuple(corner.size);
 	for (uint8_t pos = 0; pos < corner.size; ++pos) {
-		tuple[pos] = py::float_(axes[pos][corner.coords[pos]]);
+		tuple[pos] = py::float_(axes[pos][corner[pos]]);
 	}
 	return tuple;
 }
@@ -86,7 +86,7 @@ auto py_tuple_to_grid_tuple(const py::sequence& seq) -> GridTuple {
 	GridTuple tuple;
 	tuple.size = static_cast<uint8_t>(len);
 	for (size_t pos = 0; pos < len; ++pos) {
-		tuple.coords[pos] = py::cast<int>(seq[pos]);
+		tuple[pos] = py::cast<int>(seq[pos]);
 	}
 	return tuple;
 }

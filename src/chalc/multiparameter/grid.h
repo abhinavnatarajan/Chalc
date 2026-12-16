@@ -47,9 +47,12 @@ inline constexpr double DEFAULT_RAY_BISECT_TOL = 1e-10;
 // `size <= MAX_NUM_COLOURS`. Representing s-parameter grid corners on the stack
 // avoids per-corner heap allocations during Pareto filtering, staircase walks,
 // and upper-set intersections.
-struct GridTuple {
+class GridTuple {
+  private:
 	std::array<int, MAX_NUM_COLOURS> coords{};
-	uint8_t                          size{0};
+
+  public:
+	uint8_t size{0};
 
 	[[nodiscard]]
 	static constexpr auto make_pair(const int first_idx, const int second_idx) noexcept
@@ -115,11 +118,11 @@ inline auto advance_odometer(
 ) noexcept -> bool {
 	while (carry_pos >= 0) {
 		const auto pos = static_cast<size_t>(carry_pos);
-		++indices.coords[pos];
-		if (indices.coords[pos] < axis_lengths[pos]) {
+		++indices[pos];
+		if (indices[pos] < axis_lengths[pos]) {
 			return true;
 		}
-		indices.coords[pos] = 0;
+		indices[pos] = 0;
 		--carry_pos;
 	}
 	return false;

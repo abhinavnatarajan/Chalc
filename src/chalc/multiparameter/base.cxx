@@ -1000,7 +1000,7 @@ auto ChromaticMultifiltrationBase::embed_indices(
 		GridTuple full_corner;
 		full_corner.size = num_parameters_;
 		for (size_t pos = 0; pos < present_cols.size(); ++pos) {
-			full_corner.coords[present_cols[pos]] = sub_corner.coords[pos];
+			full_corner[present_cols[pos]] = sub_corner[pos];
 		}
 		embedded.push_back(full_corner);
 	}
@@ -1118,7 +1118,7 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 	int j_ub = num_drop;
 
 	while (true) {
-		if (other_idx.coords[num_other - 1] == 0) {
+		if (other_idx[num_other - 1] == 0) {
 			j_ub = num_drop;
 		}
 
@@ -1129,7 +1129,7 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 			double min_other_r  = std::numeric_limits<double>::infinity();
 			for (uint8_t pos = 0; pos < num_other; ++pos) {
 				const Colour col = other_cols[pos];
-				const double val = axes[col][other_idx.coords[pos]];
+				const double val = axes[col][other_idx[pos]];
 				if (val < 0.0) {
 					has_negative = true;
 					break;
@@ -1183,9 +1183,9 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 						GridTuple full_corner;
 						full_corner.size = num_parameters_;
 						for (uint8_t pos = 0; pos < num_other; ++pos) {
-							full_corner.coords[other_cols[pos]] = other_idx.coords[pos];
+							full_corner[other_cols[pos]] = other_idx[pos];
 						}
-						full_corner.coords[drop_col] = *j_min;
+						full_corner[drop_col] = *j_min;
 						candidates.push_back(full_corner);
 					}
 				}
@@ -1197,7 +1197,7 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 		const int carry_start =
 			skip_innermost_row ? static_cast<int>(num_other) - 2 : static_cast<int>(num_other) - 1;
 		if (skip_innermost_row) {
-			other_idx.coords[num_other - 1] = 0;
+			other_idx[num_other - 1] = 0;
 		}
 		if (!advance_odometer(other_idx, other_lens, carry_start)) {
 			break;
@@ -1231,7 +1231,7 @@ auto ChromaticMultifiltrationBase::minimal_grid_indices_nd(
 	do {
 		for (uint8_t pos = 0; pos < num_present; ++pos) {
 			const Colour col = present[pos];
-			radii_buf[col]   = axes[col][sub_idx.coords[pos]];
+			radii_buf[col]   = axes[col][sub_idx[pos]];
 		}
 		if (is_born_unchecked(dim, id, verts, radii_buf)) {
 			born_indices.push_back(sub_idx);
@@ -1273,8 +1273,8 @@ auto ChromaticMultifiltrationBase::grid_corners_mono(
 		return {};
 	}
 	GridTuple corner;
-	corner.size        = num_parameters_;
-	corner.coords[col] = *birth_idx;
+	corner.size = num_parameters_;
+	corner[col] = *birth_idx;
 	return {corner};
 }
 
