@@ -6,7 +6,7 @@
 <link rel="index" title="Index" href="genindex.html"><link rel="search" title="Search" href="search.html"><link rel="next" title="Installation" href="installation.html">
 
     <!-- Generated with Sphinx 8.2.3 and Furo 2025.12.19 -->
-        <title>chalc 16.0.0 documentation</title>
+        <title>chalc 17.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="_static/graphviz.css?v=4ae1632d" />
@@ -164,7 +164,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="#"><div class="brand">chalc 16.0.0 documentation</div></a>
+      <a href="#"><div class="brand">chalc 17.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -185,7 +185,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="#">
   
-  <span class="sidebar-brand-text">chalc 16.0.0 documentation</span>
+  <span class="sidebar-brand-text">chalc 17.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -204,6 +204,13 @@
 <li class="toctree-l3 has-children"><a class="reference internal" href="autoapi/chalc/morphisms/index.html">chalc.morphisms</a><input aria-label="Toggle navigation of chalc.morphisms" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/morphisms/sheaf/index.html">chalc.morphisms.sheaf</a></li>
 <li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/morphisms/types/index.html">chalc.morphisms.types</a></li>
+</ul>
+</li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="autoapi/chalc/multiparameter/index.html">chalc.multiparameter</a><input aria-label="Toggle navigation of chalc.multiparameter" class="toctree-checkbox" id="toctree-checkbox-4" name="toctree-checkbox-4" role="switch" type="checkbox"/><label for="toctree-checkbox-4"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/multiparameter/alpha/index.html">chalc.multiparameter.alpha</a></li>
+<li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/multiparameter/base/index.html">chalc.multiparameter.base</a></li>
+<li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/multiparameter/delaunay_cech/index.html">chalc.multiparameter.delaunay_cech</a></li>
+<li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/multiparameter/delaunay_rips/index.html">chalc.multiparameter.delaunay_rips</a></li>
 </ul>
 </li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/chalc/plotting/index.html">chalc.plotting</a></li>
@@ -261,28 +268,34 @@
         <article role="main" id="furo-main-content">
           <section id="chalc-documentation">
 <h1>Chalc Documentation<a class="headerlink" href="#chalc-documentation" title="Link to this heading">¶</a></h1>
-<p>Chalc is a Python package for computing chromatic Delaunay filtrations of labelled point clouds in Euclidean space, the associated 6-packs of persistent homology modules, and representative cycles for the homological features in these modules.
-6-packs are algebraic structures which can be used to quantify spatial relationships between various classes of points in a labelled point cloud, and chromatic Delaunay filtrations are a computational tool that make it feasible to compute 6-packs for low-dimensional labelled datasets.
-Chalc is named for <span class="underline">ch</span>romatic <span class="underline">al</span>pha <span class="underline">c</span>omplexes, which were defined in <a class="reference internal" href="#id2"><span class="std std-ref">[1]</span></a>, but the package can also compute chromatic Delaunay–Čech and chromatic Delaunay–Rips filtrations, which are computationally simpler and are based on the ideas in <a class="reference internal" href="#id4"><span class="std std-ref">[2]</span></a>.
+<p>Chalc is a Python package for analysing spatial relationships between point clouds using techniques from topological data analysis.
+Given a labelled point cloud—in other words, a collection of point clouds—in Euclidean space, Chalc can compute:</p>
+<ol class="arabic simple">
+<li><p>1-parameter chromatic Delaunay filtrations arising from the data.
+These are combinatorial-geometric structures that capture the spatial arrangement of points clouds and their relationships.</p></li>
+<li><p>6-packs of persistent homology modules that arise from these filtrations.
+These are algebraic structures that capture the births of deaths of topological features in the point clouds, as well as births and deaths of topological relationships between the point clouds.</p></li>
+<li><p>Representative cycles (visualizations) for each topological feature or relationship from the 6-packs.</p></li>
+<li><p>A sheaf of persistence modules, indexed by the poset of all subsets of labels in the data.
+Each stalk of the sheaf over a set of labels is the persistent homology of the subset of data carrying those labels.</p></li>
+<li><p>Multiparameter chromatic Delaunay filtrations, discretized to a grid of parameters.</p></li>
+</ol>
+<p>Chalc is named for <span class="underline">ch</span>romatic <span class="underline">al</span>pha <span class="underline">c</span>omplexes, which were defined in <a class="reference internal" href="#id2"><span class="std std-ref">[1]</span></a>, but the package can also compute chromatic Delaunay–Čech and chromatic Delaunay–Rips filtrations, which are based on the ideas in <a class="reference internal" href="#id4"><span class="std std-ref">[2]</span></a>.
 Chalc is written in C++ and relies on the <a class="reference external" href="https://www.cgal.org">Computational Geometry Algorithms Library (CGAL)</a> for geometric computations, <a class="reference external" href="https://github.com/tomchaplin/phimaker">Phimaker</a> for persistent homology calculations, and <a class="reference external" href="https://www.threadingbuildingblocks.org">Intel OneAPI Threading Building Blocks (TBB)</a> for parallelism.</p>
 <p>Here are some key features of Chalc:</p>
 <ol class="arabic simple">
-<li><p>Internal computations are performed with multiple precision exact arithmetic.</p></li>
-<li><p>Chalc will try to produce reasonable results even when the input points are degenerate.</p></li>
-<li><p>Lock-free computation of persistence modules using the algorithm of <a class="reference internal" href="#id6"><span class="std std-ref">[3]</span></a>, along with the clearing optimisation from <a class="reference internal" href="#id7"><span class="std std-ref">[4]</span></a>.</p></li>
-<li><p>Parallelism is used wherever possible to speed up computations (unless explicitly disabled).</p></li>
+<li><p>Internal computations use multiple precision exact arithmetic for degenerate or near-degenerate point configurations, or when numerical instability is detected.</p></li>
+<li><p>Clearing optimisation from <a class="reference internal" href="#id7"><span class="std std-ref">[4]</span></a> for persistence module computations.</p></li>
+<li><p>Lock-free computation of persistence modules using the algorithm of <a class="reference internal" href="#id6"><span class="std std-ref">[3]</span></a> when representative cycles are not needed.</p></li>
+<li><p>Parallelism is used wherever possible to speed up geometric computations (unless explicitly disabled).</p></li>
+<li><p>Dedicated optimizations used internally for low-dimensional point clouds.</p></li>
 </ol>
-<p>There are no constraints on the dimensionality of the point clouds that Chalc can handle, and up to 16 colours are supported.
-However, the package is primarily intended for 2D and 3D point clouds with two or three colours and a few thousand points.
-You may run into significant memory bottlenecks in higher dimensions or with more colours unless you have very few points.</p>
-<blockquote>
-<div><p>Note that the speedup from parallelism is not linear and depends on the system memory bandwidth, since the computations are memory bound.
-In practice, the higher the data transfer rate of the system RAM, the better the scaling.
-On a laptop, even 2 threads might be sufficient to saturate the memory bus.</p>
-</div></blockquote>
+<p>There are no hard-coded constraints on the dimensionality of the point clouds that Chalc can handle, and up to 16 colours are supported.
+However, the package is primarily intended for 2D and 3D point clouds with a few colours and a few thousand points.
+Higher dimensions and more colours are bottlenecked primarily by memory requirements.</p>
 <section id="contributing">
 <h2>Contributing<a class="headerlink" href="#contributing" title="Link to this heading">¶</a></h2>
-<p>Writing a mathematical library that is performant, bug-free, composable, and well-documented is a considerable task, and we encourage contributions from users of this package.
+<p>Writing a mathematical library that is performant, bug-free, composable, and well-documented is a considerable task, and we welcome contributions from users of this package.
 If you find a bug, or an error in the documentation, or have a feature request, or would like to contribute, please open an <a class="reference external" href="https://github.com/abhinavnatarajan/Chalc/issues">issue on the GitHub repository</a>.
 If you have a question about how to use the package, please open a <a class="reference external" href="https://github.com/abhinavnatarajan/Chalc/discussions">discussion on the GitHub repository</a>.</p>
 </section>
@@ -334,7 +347,7 @@ If you have a question about how to use the package, please open a <a class="ref
 </section>
 <section id="citing-this-software">
 <h2>Citing this Software<a class="headerlink" href="#citing-this-software" title="Link to this heading">¶</a></h2>
-<p>If you find chalc useful, please consider citing it as below:</p>
+<p>If you find Chalc useful, please consider citing it as below:</p>
 <div class="sd-tab-set docutils" id="morse-theory-for-chromatic-delaunay-triangulations">
 <input checked="checked" id="sd-tab-item-0" name="sd-tab-set-0" type="radio">
 <label class="sd-tab-label" data-sync-group="tab" data-sync-id="text" for="sd-tab-item-0">
@@ -360,10 +373,9 @@ BibTex</label><div class="sd-tab-content docutils">
 <section id="see-also">
 <h2>See Also<a class="headerlink" href="#see-also" title="Link to this heading">¶</a></h2>
 <p>The Python package <a class="reference external" href="https://pypi.org/project/chromatic-tda/">chromatic-tda</a> is written and maintained by the authors of <a class="reference internal" href="#id2"><span class="std std-ref">[1]</span></a>, the original creators of chromatic alpha filtrations, and we are indebted to them for their work.
-Chromatic-tda can compute chromatic alpha filtrations and their six-packs of persistence modules.
-It can also compute cycle representatives for persistent features, which chalc does not currently provide (although this is planned for a future release).</p>
-<p>On the other hand, chalc can compute chromatic Delaunay–Čech or chromatic Delaunay–Rips filtrations, which chromatic-tda does not currently support.
-Chalc is generally faster than chromatic-tda due to its lower-level implementation and the use of parallelism, and you may find this useful if you are working with a large number of datasets or datasets with a large number of points.</p>
+Chromatic-tda can compute chromatic alpha filtrations, the associated six-packs of persistence modules, and cycle representatives.</p>
+<p>Chalc can compute chromatic Delaunay–Čech and chromatic Delaunay–Rips filtrations, as well multiparameter filtrations, which chromatic-tda does not currently support.
+Chalc is generally faster than <cite>chromatic-tda</cite> since many of the heavy computations in Chalc are written in C++.</p>
 </section>
 <section id="references">
 <h2>References<a class="headerlink" href="#references" title="Link to this heading">¶</a></h2>
@@ -444,7 +456,7 @@ Chalc is generally faster than chromatic-tda due to its lower-level implementati
       
     </aside>
   </div>
-</div><script src="_static/documentation_options.js?v=51ea01b3"></script>
+</div><script src="_static/documentation_options.js?v=ac9a3ef5"></script>
     <script src="_static/doctools.js?v=9bcbadda"></script>
     <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
     <script src="_static/scripts/furo.js?v=46bd48cc"></script>

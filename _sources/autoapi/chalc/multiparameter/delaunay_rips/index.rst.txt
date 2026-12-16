@@ -1,0 +1,54 @@
+chalc.multiparameter.delaunay_rips
+==================================
+
+.. py:module:: chalc.multiparameter.delaunay_rips
+
+.. autoapi-nested-parse::
+
+   Multiparameter chromatic Delaunay--Rips filtration.
+
+   Implements :class:`MultiparameterChromaticDelRips`, the multiparameter chromatic
+   Delaunay--Rips filtration, using the radius convention matching
+   :func:`chalc.chromatic.delaunay_rips`. Because both the pairwise Vietoris--Rips edge
+   condition and the boundary Voronoi condition decompose over edges, every simplex of
+   dimension :math:`\ge 2` is determined purely by its codimension-1 facets, requiring zero
+   numerical optimization calls in any ambient dimension.
+
+
+
+Classes
+-------
+
+.. autoapisummary::
+
+   chalc.multiparameter.delaunay_rips.MultiparameterChromaticDelRips
+
+
+Module Contents
+---------------
+
+.. py:class:: MultiparameterChromaticDelRips(points: numpy.typing.ArrayLike, colours: collections.abc.Sequence[int] | numpy.ndarray, *, max_num_threads: int | None = None)
+
+   Bases: :py:obj:`chalc.multiparameter.base.MultiparameterChromaticFiltration`
+
+   .. autoapi-inheritance-diagram:: chalc.multiparameter.delaunay_rips.MultiparameterChromaticDelRips
+      :parts: 1
+
+
+   Multiparameter chromatic Delaunay--Rips filtration.
+
+   Uses the radius convention matching :func:`chalc.chromatic.delaunay_rips`: an edge
+   :math:`\{x, y\} \in \mathrm{Del}(X, \mu)` enters on the interior when
+   :math:`\|x - y\|_2 \le r_{\mu(x)} + r_{\mu(y)}` (half the diameter threshold). Along
+   the diagonal :math:`\mathbf{r} = t\mathbf{1}` this matches
+   ``chalc.chromatic.delaunay_rips`` to machine precision and satisfies the
+   interleaving:
+
+   .. math::
+
+           \mathcal{A}_{\mathbf{r}} \subseteq \mathrm{Del\check{C}}_{\mathbf{r}}
+           \subseteq \mathrm{DelVR}_{\mathbf{r}}
+           \subseteq \mathrm{Del\check{C}}_{\delta \mathbf{r}},
+           \qquad \delta = \sqrt{\frac{2d}{d + 1}}.
+
+

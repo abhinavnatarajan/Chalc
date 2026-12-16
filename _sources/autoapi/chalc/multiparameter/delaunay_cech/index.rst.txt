@@ -1,0 +1,63 @@
+chalc.multiparameter.delaunay_cech
+==================================
+
+.. py:module:: chalc.multiparameter.delaunay_cech
+
+.. autoapi-nested-parse::
+
+   Multiparameter chromatic Delaunay--Čech filtration and closed-form ball helpers.
+
+   Implements :class:`MultiparameterChromaticDelCech`, the multiparameter chromatic
+   Delaunay--Čech filtration:
+
+   .. math::
+
+           \mathrm{Del\check{C}}_{\mathbf{r}}(X, \mu) =
+           \check{C}_{\mathbf{r}}(X, \mu) \cap \mathcal{A}_{\infty \mathbf{r}}(X, \mu).
+
+   On the strict interior (:math:`r_c > 0` for every colour :math:`c` present in a simplex
+   :math:`\sigma \in \mathrm{Del}(X, \mu)`), :math:`\sigma` is born if and only if the closed
+   Euclidean balls :math:`\{D(x_v, r_{\mu(v)})\}_{v \in \sigma}` have non-empty common
+   intersection. All computational kernels and grid/ray engines run in C++ via
+   :mod:`chalc.multiparameter._core`.
+
+
+
+Classes
+-------
+
+.. autoapisummary::
+
+   chalc.multiparameter.delaunay_cech.MultiparameterChromaticDelCech
+
+
+Module Contents
+---------------
+
+.. py:class:: MultiparameterChromaticDelCech(points: numpy.typing.ArrayLike, colours: collections.abc.Sequence[int] | numpy.ndarray, *, max_num_threads: int | None = None)
+
+   Bases: :py:obj:`chalc.multiparameter.base.MultiparameterChromaticFiltration`
+
+   .. autoapi-inheritance-diagram:: chalc.multiparameter.delaunay_cech.MultiparameterChromaticDelCech
+      :parts: 1
+
+
+   Multiparameter chromatic Delaunay--Čech filtration.
+
+   For a finite coloured point cloud :math:`(X, \mu)` in :math:`\mathbb{R}^d` with
+   :math:`s` colours and parameter vector :math:`\mathbf{r} \in \mathbb{R}_{\ge 0}^s`,
+   the chromatic Delaunay--Čech complex is:
+
+   .. math::
+
+           \mathrm{Del\check{C}}_{\mathbf{r}}(X, \mu) =
+           \check{C}_{\mathbf{r}}(X, \mu) \cap \mathcal{A}_{\infty \mathbf{q}}(X, \mu).
+
+   A simplex :math:`\sigma \in \mathrm{Del}(X, \mu)` with strictly positive radii on all
+   present colours belongs to :math:`\mathrm{Del\check{C}}_{\mathbf{r}}(X, \mu)` if and
+   only if the closed balls :math:`\{D(x_v, r_{\mu(v)})\}_{v \in \sigma}` have non-empty common
+   intersection. On the boundary (:math:`r_c = 0` for some colour :math:`c`), membership
+   follows the Voronoi-restricted convention inherited from
+   :class:`MultiparameterChromaticFiltration`.
+
+

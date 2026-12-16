@@ -6,7 +6,7 @@
 <link rel="index" title="Index" href="genindex.html"><link rel="search" title="Search" href="search.html"><link rel="next" title="Example Usage" href="example.html"><link rel="prev" title="Chalc Documentation" href="index.html">
 
     <!-- Generated with Sphinx 8.2.3 and Furo 2025.12.19 -->
-        <title>Installation - chalc 16.0.0 documentation</title>
+        <title>Installation - chalc 17.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="_static/graphviz.css?v=4ae1632d" />
@@ -164,7 +164,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="index.html"><div class="brand">chalc 16.0.0 documentation</div></a>
+      <a href="index.html"><div class="brand">chalc 17.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -185,7 +185,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="index.html">
   
-  <span class="sidebar-brand-text">chalc 16.0.0 documentation</span>
+  <span class="sidebar-brand-text">chalc 17.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -204,6 +204,13 @@
 <li class="toctree-l3 has-children"><a class="reference internal" href="autoapi/chalc/morphisms/index.html">chalc.morphisms</a><input aria-label="Toggle navigation of chalc.morphisms" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/morphisms/sheaf/index.html">chalc.morphisms.sheaf</a></li>
 <li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/morphisms/types/index.html">chalc.morphisms.types</a></li>
+</ul>
+</li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="autoapi/chalc/multiparameter/index.html">chalc.multiparameter</a><input aria-label="Toggle navigation of chalc.multiparameter" class="toctree-checkbox" id="toctree-checkbox-4" name="toctree-checkbox-4" role="switch" type="checkbox"/><label for="toctree-checkbox-4"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/multiparameter/alpha/index.html">chalc.multiparameter.alpha</a></li>
+<li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/multiparameter/base/index.html">chalc.multiparameter.base</a></li>
+<li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/multiparameter/delaunay_cech/index.html">chalc.multiparameter.delaunay_cech</a></li>
+<li class="toctree-l4"><a class="reference internal" href="autoapi/chalc/multiparameter/delaunay_rips/index.html">chalc.multiparameter.delaunay_rips</a></li>
 </ul>
 </li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/chalc/plotting/index.html">chalc.plotting</a></li>
@@ -295,6 +302,7 @@ pip<span class="w"> </span>install<span class="w"> </span>chalc
 <li><p><a class="reference external" href="https://www.cgal.org/">Computational Geometry Algorithms Library (CGAL)</a> library (tested with version 6.0.1).</p></li>
 <li><p><a class="reference external" href="https://www.boost.org/">Boost C++ libraries</a> (<code class="docutils literal notranslate"><span class="pre">boost-unordered</span></code> and <code class="docutils literal notranslate"><span class="pre">boost-property-map</span></code>, tested with version 1.88.0+, plus transitive Boost headers through CGAL).</p></li>
 <li><p><a class="reference external" href="https://www.threadingbuildingblocks.org/">Intel OneAPI Threading Building Blocks (TBB)</a> (tested with version 2022.1.0).</p></li>
+<li><p><a class="reference external" href="https://nlopt.readthedocs.io/">NLopt</a> (tested with version 2.11.0).</p></li>
 </ol>
 <p>The recommended way to obtain and manage these dependencies is using vcpkg (see the build dependencies section).</p>
 </section>
@@ -378,8 +386,9 @@ Bash</label><div class="sd-tab-content docutils">
 <label class="sd-tab-label" data-sync-group="tab" data-sync-id="powershell" for="sd-tab-item-7">
 Windows Powershell</label><div class="sd-tab-content docutils">
 <div class="highlight-powershell notranslate"><div class="highlight"><pre><span></span><span class="n">uv</span> <span class="n">sync</span> <span class="p">-</span><span class="n">-verbose</span> <span class="p">-</span><span class="n">-group</span> <span class="n">dev</span> <span class="p">-</span><span class="n">-group</span> <span class="n">docs</span> <span class="p">-</span><span class="n">-group</span> <span class="n">test</span> <span class="p">-</span><span class="n">-no-progress</span>
-<span class="n">uv</span> <span class="n">run</span> <span class="n">python</span> <span class="n">-m</span> <span class="n">pybind11_stubgen</span> <span class="n">chalc</span><span class="p">.</span><span class="n">chromatic</span> <span class="p">-</span><span class="n">-numpy-array-use-type-var</span> <span class="p">-</span><span class="n">-output-dir</span> <span class="p">..\</span><span class="n">src</span>
-<span class="n">uv</span> <span class="n">run</span> <span class="n">python</span> <span class="n">-m</span> <span class="n">pybind11_stubgen</span> <span class="n">chalc</span><span class="p">.</span><span class="n">filtration</span> <span class="p">-</span><span class="n">-numpy-array-use-type-var</span> <span class="p">-</span><span class="n">-output-dir</span> <span class="p">..\</span><span class="n">src</span>
+<span class="n">uv</span> <span class="n">run</span> <span class="n">python</span> <span class="n">-m</span> <span class="n">pybind11_stubgen</span> <span class="n">chalc</span><span class="p">.</span><span class="n">chromatic</span> <span class="p">-</span><span class="n">-numpy-array-use-type-var</span> <span class="p">-</span><span class="n">-output-dir</span> <span class="p">.\</span><span class="n">src</span>
+<span class="n">uv</span> <span class="n">run</span> <span class="n">python</span> <span class="n">-m</span> <span class="n">pybind11_stubgen</span> <span class="n">chalc</span><span class="p">.</span><span class="n">filtration</span> <span class="p">-</span><span class="n">-numpy-array-use-type-var</span> <span class="p">-</span><span class="n">-output-dir</span> <span class="p">.\</span><span class="n">src</span>
+<span class="n">uv</span> <span class="n">run</span> <span class="n">python</span> <span class="n">-m</span> <span class="n">pybind11_stubgen</span> <span class="n">chalc</span><span class="p">.</span><span class="n">multiparameter</span><span class="p">.</span><span class="n">_core</span> <span class="p">-</span><span class="n">-numpy-array-use-type-var</span> <span class="p">-</span><span class="n">-output-dir</span> <span class="p">.\</span><span class="n">src</span>
 <span class="n">uv</span> <span class="n">lock</span>
 <span class="n">uv</span> <span class="n">export</span> <span class="p">-</span><span class="n">-locked</span> <span class="p">-</span><span class="n">-format</span> <span class="n">pylock</span><span class="p">.</span><span class="n">toml</span> <span class="p">-</span><span class="n">-group</span> <span class="n">dev</span> <span class="p">-</span><span class="n">-group</span> <span class="n">docs</span> <span class="p">-</span><span class="n">-group</span> <span class="n">test</span> <span class="n">-o</span> <span class="n">pylock</span><span class="p">.</span><span class="n">toml</span> <span class="p">-</span><span class="n">-quiet</span>
 </pre></div>
@@ -507,7 +516,7 @@ Windows Powershell</label><div class="sd-tab-content docutils">
       
     </aside>
   </div>
-</div><script src="_static/documentation_options.js?v=51ea01b3"></script>
+</div><script src="_static/documentation_options.js?v=ac9a3ef5"></script>
     <script src="_static/doctools.js?v=9bcbadda"></script>
     <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
     <script src="_static/scripts/furo.js?v=46bd48cc"></script>

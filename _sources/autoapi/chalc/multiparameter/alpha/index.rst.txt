@@ -1,0 +1,65 @@
+chalc.multiparameter.alpha
+==========================
+
+.. py:module:: chalc.multiparameter.alpha
+
+.. autoapi-nested-parse::
+
+   Multiparameter chromatic alpha filtration and Voronoi-polyhedron geometry helpers.
+
+   Implements :class:`MultiparameterChromaticAlpha`, the multiparameter chromatic alpha
+   filtration:
+
+   .. math::
+
+           \mathcal{A}_{\mathbf{r}}(X, \mu) =
+           \mathrm{Nerve}\!\left\{
+                   D(x, r_{\mu(x)}) \cap \mathrm{Vor}(x, X_{\mu(x)})
+           \right\}_{x \in X}.
+
+   For any simplex :math:`\sigma \in \mathrm{Del}(X, \mu)`, every witness point
+   :math:`y \in \bigcap_{v \in \sigma} \mathrm{Vor}(x_v, X_{\mu(v)})` lies in a convex
+   polyhedron :math:`P(\sigma)` defined by same-colour equidistance hyperplanes (linear
+   equalities) and Voronoi-neighbour separating halfspaces (linear inequalities). All
+   Voronoi-polyhedron construction, affine reduction, closed-form curves, and grid/ray
+   engines run in C++ via :mod:`chalc.multiparameter._core`.
+
+
+
+Classes
+-------
+
+.. autoapisummary::
+
+   chalc.multiparameter.alpha.MultiparameterChromaticAlpha
+
+
+Module Contents
+---------------
+
+.. py:class:: MultiparameterChromaticAlpha(points: numpy.typing.ArrayLike, colours: collections.abc.Sequence[int] | numpy.ndarray, *, max_num_threads: int | None = None)
+
+   Bases: :py:obj:`chalc.multiparameter.base.MultiparameterChromaticFiltration`
+
+   .. autoapi-inheritance-diagram:: chalc.multiparameter.alpha.MultiparameterChromaticAlpha
+      :parts: 1
+
+
+   Multiparameter chromatic alpha filtration.
+
+   For a finite coloured point cloud :math:`(X, \mu)` in :math:`\mathbb{R}^d` with
+   :math:`s` colours and parameter vector :math:`\mathbf{r} \in \mathbb{R}_{\ge 0}^s`,
+   the multiparameter chromatic alpha complex is the nerve of the clipped Voronoi balls:
+
+   .. math::
+
+           \mathcal{A}_{\mathbf{r}}(X, \mu) =
+           \mathrm{Nerve}\!\left\{
+                   D(x, r_{\mu(x)}) \cap \mathrm{Vor}(x, X_{\mu(x)})
+           \right\}_{x \in X}.
+
+   Each polychromatic simplex :math:`\sigma \in \mathrm{Del}(X, \mu)` is represented
+   lazily inside the C++ ``AlphaEngine`` by an anchor-shifted Voronoi intersection
+   polyhedron reduced to its intrinsic affine dimension ``aff_dim``.
+
+

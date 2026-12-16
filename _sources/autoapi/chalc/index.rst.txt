@@ -18,6 +18,7 @@ Submodules
    /autoapi/chalc/chromatic/index
    /autoapi/chalc/filtration/index
    /autoapi/chalc/morphisms/index
+   /autoapi/chalc/multiparameter/index
    /autoapi/chalc/plotting/index
 
 

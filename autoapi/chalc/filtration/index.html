@@ -6,7 +6,7 @@
 <link rel="index" title="Index" href="../../../genindex.html"><link rel="search" title="Search" href="../../../search.html"><link rel="next" title="chalc.morphisms" href="../morphisms/index.html"><link rel="prev" title="chalc.chromatic" href="../chromatic/index.html">
 
     <!-- Generated with Sphinx 8.2.3 and Furo 2025.12.19 -->
-        <title>chalc.filtration - chalc 16.0.0 documentation</title>
+        <title>chalc.filtration - chalc 17.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/graphviz.css?v=4ae1632d" />
@@ -164,7 +164,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">chalc 16.0.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">chalc 17.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -185,7 +185,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">chalc 16.0.0 documentation</span>
+  <span class="sidebar-brand-text">chalc 17.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -204,6 +204,13 @@
 <li class="toctree-l3 has-children"><a class="reference internal" href="../morphisms/index.html">chalc.morphisms</a><input aria-label="Toggle navigation of chalc.morphisms" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l4"><a class="reference internal" href="../morphisms/sheaf/index.html">chalc.morphisms.sheaf</a></li>
 <li class="toctree-l4"><a class="reference internal" href="../morphisms/types/index.html">chalc.morphisms.types</a></li>
+</ul>
+</li>
+<li class="toctree-l3 has-children"><a class="reference internal" href="../multiparameter/index.html">chalc.multiparameter</a><input aria-label="Toggle navigation of chalc.multiparameter" class="toctree-checkbox" id="toctree-checkbox-4" name="toctree-checkbox-4" role="switch" type="checkbox"/><label for="toctree-checkbox-4"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l4"><a class="reference internal" href="../multiparameter/alpha/index.html">chalc.multiparameter.alpha</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../multiparameter/base/index.html">chalc.multiparameter.base</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../multiparameter/delaunay_cech/index.html">chalc.multiparameter.delaunay_cech</a></li>
+<li class="toctree-l4"><a class="reference internal" href="../multiparameter/delaunay_rips/index.html">chalc.multiparameter.delaunay_rips</a></li>
 </ul>
 </li>
 <li class="toctree-l3"><a class="reference internal" href="../plotting/index.html">chalc.plotting</a></li>
@@ -299,7 +306,7 @@
 <em class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">Filtration</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">n</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">SupportsInt</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">SupportsIndex</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">k</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">SupportsInt</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">SupportsIndex</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#chalc.filtration.Filtration" title="Link to this definition">¶</a></dt>
 <dd><p>Class representing a filtered simplicial complex.</p>
 <p>Simplices are grouped by dimension and assigned dense per-dimension IDs
-<code class="docutils literal notranslate"><span class="pre">0,</span> <span class="pre">...,</span> <span class="pre">len(simplices[d])</span> <span class="pre">-</span> <span class="pre">1</span></code>. For vertices (<code class="docutils literal notranslate"><span class="pre">d</span> <span class="pre">==</span> <span class="pre">0</span></code>), the ID of vertex
+<code class="docutils literal notranslate"><span class="pre">0,</span> <span class="pre">...,</span> <span class="pre">size_in_dimension(d)</span> <span class="pre">-</span> <span class="pre">1</span></code>. For vertices (<code class="docutils literal notranslate"><span class="pre">d</span> <span class="pre">==</span> <span class="pre">0</span></code>), the ID of vertex
 <code class="docutils literal notranslate"><span class="pre">v</span></code> is always <code class="docutils literal notranslate"><span class="pre">v</span></code>. For higher dimensions (<code class="docutils literal notranslate"><span class="pre">d</span> <span class="pre">&gt;=</span> <span class="pre">1</span></code>), IDs are arbitrary
 insertion-order indices local to this filtration instance and carry no semantic
 meaning or cross-filtration stability guarantees.
@@ -502,16 +509,49 @@ to edge lengths and propagating upwards gives Rips-type filtration.</p>
 <dd><p>A list such that <code class="docutils literal notranslate"><span class="pre">simplices[k]</span></code> is a dictionary of handles
 to the <span class="math notranslate nohighlight">\(k\)</span>-simplices in the complex.</p>
 <p>For <code class="docutils literal notranslate"><span class="pre">k</span> <span class="pre">==</span> <span class="pre">0</span></code>, the key of vertex <code class="docutils literal notranslate"><span class="pre">v</span></code> is <code class="docutils literal notranslate"><span class="pre">v</span></code>. For <code class="docutils literal notranslate"><span class="pre">k</span> <span class="pre">&gt;=</span> <span class="pre">1</span></code>, keys are
-arbitrary dense indices <code class="docutils literal notranslate"><span class="pre">0,</span> <span class="pre">...,</span> <span class="pre">len(simplices[k])</span> <span class="pre">-</span> <span class="pre">1</span></code> local to this
+arbitrary dense indices <code class="docutils literal notranslate"><span class="pre">0,</span> <span class="pre">...,</span> <span class="pre">size_in_dimension(k)</span> <span class="pre">-</span> <span class="pre">1</span></code> local to this
 filtration instance; they carry no semantic meaning and have no stability
 guarantees across filtrations or insertion orders. To compare simplices
 across filtrations, match by <code class="docutils literal notranslate"><span class="pre">simplex.vertices</span></code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>Accessing this property materialises a fresh Python <code class="docutils literal notranslate"><span class="pre">list[dict]</span></code> of all
-simplices. In tight loops, prefer <a class="reference internal" href="#chalc.filtration.Filtration.get_simplex" title="chalc.filtration.Filtration.get_simplex"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_simplex()</span></code></a>, <a class="reference internal" href="#chalc.filtration.Filtration.has_simplex" title="chalc.filtration.Filtration.has_simplex"><code class="xref py py-meth docutils literal notranslate"><span class="pre">has_simplex()</span></code></a>,
-or <code class="docutils literal notranslate"><span class="pre">vertices</span> <span class="pre">in</span> <span class="pre">filtration</span></code>.</p>
+simplices across all dimensions. In tight loops or when inspecting a single
+dimension, prefer <a class="reference internal" href="#chalc.filtration.Filtration.simplices_in_dimension" title="chalc.filtration.Filtration.simplices_in_dimension"><code class="xref py py-meth docutils literal notranslate"><span class="pre">simplices_in_dimension()</span></code></a>, <a class="reference internal" href="#chalc.filtration.Filtration.size_in_dimension" title="chalc.filtration.Filtration.size_in_dimension"><code class="xref py py-meth docutils literal notranslate"><span class="pre">size_in_dimension()</span></code></a>,
+<a class="reference internal" href="#chalc.filtration.Filtration.get_simplex" title="chalc.filtration.Filtration.get_simplex"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_simplex()</span></code></a>, <a class="reference internal" href="#chalc.filtration.Filtration.has_simplex" title="chalc.filtration.Filtration.has_simplex"><code class="xref py py-meth docutils literal notranslate"><span class="pre">has_simplex()</span></code></a>, or <code class="docutils literal notranslate"><span class="pre">vertices</span> <span class="pre">in</span> <span class="pre">filtration</span></code>.</p>
 </div>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="chalc.filtration.Filtration.simplices_in_dimension">
+<span class="sig-name descname"><span class="pre">simplices_in_dimension</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">dim</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">SupportsInt</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">SupportsIndex</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Iterator" title="(in Python v3.15)"><span class="pre">collections.abc.Iterator</span></a><span class="p"><span class="pre">[</span></span><a class="reference internal" href="#chalc.filtration.Simplex" title="chalc.filtration.Simplex"><span class="pre">Simplex</span></a><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#chalc.filtration.Filtration.simplices_in_dimension" title="Link to this definition">¶</a></dt>
+<dd><p>Iterate over handles to all simplices of dimension <code class="docutils literal notranslate"><span class="pre">dim</span></code>.</p>
+<p>Iteration follows the arbitrary internal insertion order within dimension <code class="docutils literal notranslate"><span class="pre">dim</span></code>
+and carries no guarantees. Dimensions with no simplices yield an empty iterator.
+Adding simplices during iteration results in undefined behaviour.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>dim</strong> – Dimension of the simplices to iterate over.</p>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">dim</span> <span class="pre">&lt;</span> <span class="pre">0</span></code>.</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="chalc.filtration.Filtration.size_in_dimension">
+<span class="sig-name descname"><span class="pre">size_in_dimension</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">dim</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">SupportsInt</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">SupportsIndex</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></span><a class="headerlink" href="#chalc.filtration.Filtration.size_in_dimension" title="Link to this definition">¶</a></dt>
+<dd><p>Return the number of simplices of dimension <code class="docutils literal notranslate"><span class="pre">dim</span></code>.</p>
+<p>Dimensions <code class="docutils literal notranslate"><span class="pre">&gt;</span> <span class="pre">max_dimension</span></code> return <code class="docutils literal notranslate"><span class="pre">0</span></code>.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>dim</strong> – Dimension of the simplices to count.</p>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">dim</span> <span class="pre">&lt;</span> <span class="pre">0</span></code>.</p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py method">
@@ -536,9 +576,10 @@ values and colours.</p>
 <dt class="sig sig-object py" id="chalc.filtration.Simplex">
 <em class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">Simplex</span></span><a class="headerlink" href="#chalc.filtration.Simplex" title="Link to this definition">¶</a></dt>
 <dd><p>Lightweight handle referencing a simplex in a filtered simplicial complex.</p>
-<p>Handles remain valid if new simplices are added to the parent filtration or if
-other Python references to the parent filtration are dropped. Equality (<code class="docutils literal notranslate"><span class="pre">==</span></code>)
-and hashing compare handle identity within the same parent filtration instance.</p>
+<p>Handles hold an owning reference to the parent <code class="docutils literal notranslate"><span class="pre">Filtration</span></code>, so they remain
+valid if new simplices are added to the parent filtration or if other Python
+references to the parent filtration are dropped. Equality (<code class="docutils literal notranslate"><span class="pre">==</span></code>) and hashing
+compare handle identity within the same parent filtration instance.</p>
 <dl class="py property">
 <dt class="sig sig-object py" id="chalc.filtration.Simplex.colours">
 <em class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">colours</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">]</span></span></em><a class="headerlink" href="#chalc.filtration.Simplex.colours" title="Link to this definition">¶</a></dt>
@@ -700,6 +741,8 @@ from the parent simplicial complex after changing the colour of a vertex.</p>
 <li><a class="reference internal" href="#chalc.filtration.Filtration.propagate_colours"><code class="docutils literal notranslate"><span class="pre">propagate_colours()</span></code></a></li>
 <li><a class="reference internal" href="#chalc.filtration.Filtration.propagate_filt_values"><code class="docutils literal notranslate"><span class="pre">propagate_filt_values()</span></code></a></li>
 <li><a class="reference internal" href="#chalc.filtration.Filtration.simplices"><code class="docutils literal notranslate"><span class="pre">simplices</span></code></a></li>
+<li><a class="reference internal" href="#chalc.filtration.Filtration.simplices_in_dimension"><code class="docutils literal notranslate"><span class="pre">simplices_in_dimension()</span></code></a></li>
+<li><a class="reference internal" href="#chalc.filtration.Filtration.size_in_dimension"><code class="docutils literal notranslate"><span class="pre">size_in_dimension()</span></code></a></li>
 <li><a class="reference internal" href="#chalc.filtration.Filtration.skeleton"><code class="docutils literal notranslate"><span class="pre">skeleton()</span></code></a></li>
 </ul>
 </li>
@@ -728,7 +771,7 @@ from the parent simplicial complex after changing the colour of a vertex.</p>
       
     </aside>
   </div>
-</div><script src="../../../_static/documentation_options.js?v=51ea01b3"></script>
+</div><script src="../../../_static/documentation_options.js?v=ac9a3ef5"></script>
     <script src="../../../_static/doctools.js?v=9bcbadda"></script>
     <script src="../../../_static/sphinx_highlight.js?v=dc90522c"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

@@ -18,12 +18,13 @@ Functions
    chalc.chromatic.delaunay
    chalc.chromatic.delaunay_cech
    chalc.chromatic.delaunay_rips
+   chalc.chromatic.intersect_with_cech
 
 
 Module Contents
 ---------------
 
-.. py:function:: alpha(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
+.. py:function:: alpha(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.NDArray[numpy.uint8], [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
                  alpha(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
 
    Compute the chromatic alpha filtration of a coloured point cloud.
@@ -67,7 +68,7 @@ Module Contents
    .. seealso:: :func:`delaunay_rips`, :func:`delaunay_cech`
 
 
-.. py:function:: delaunay(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], parallel: bool = True) -> chalc.filtration.Filtration
+.. py:function:: delaunay(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.NDArray[numpy.uint8], [m, 1]], parallel: bool = True) -> chalc.filtration.Filtration
                  delaunay(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], parallel: bool = True) -> chalc.filtration.Filtration
 
    Compute the chromatic Delaunay triangulation of a coloured point cloud in Euclidean space.
@@ -85,7 +86,7 @@ Module Contents
    :returns: The Delaunay triangulation.
 
 
-.. py:function:: delaunay_cech(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
+.. py:function:: delaunay_cech(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.NDArray[numpy.uint8], [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
                  delaunay_cech(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
 
    Compute the chromatic Delaunay--Čech filtration of a coloured point cloud.
@@ -130,7 +131,7 @@ Module Contents
    .. seealso:: :func:`alpha`, :func:`delaunay_rips`
 
 
-.. py:function:: delaunay_rips(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.ArrayLike, numpy.uint16, [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
+.. py:function:: delaunay_rips(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: Annotated[numpy.typing.NDArray[numpy.uint8], [m, 1]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
                  delaunay_rips(points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], colours: collections.abc.Sequence[SupportsInt | SupportsIndex], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> chalc.filtration.Filtration
 
    Compute the chromatic Delaunay--Rips filtration of a coloured point cloud.
@@ -177,5 +178,25 @@ Module Contents
      bitwise-identical filtration values and canonical boundary matrices.
 
    .. seealso:: :func:`alpha`, :func:`delaunay_cech`
+
+
+.. py:function:: intersect_with_cech(filtration: chalc.filtration.Filtration, points: Annotated[numpy.typing.ArrayLike, numpy.float64, [m, n]], *, max_num_threads: SupportsInt | SupportsIndex | None = None, exact_precision: bool = False) -> None
+
+   Assign Čech filtration values in-place on an existing simplicial complex.
+
+   :param filtration: Existing :class:`chalc.filtration.Filtration` whose filtration values
+                      will be overwritten in-place.
+   :param points: Numpy matrix of shape ``(d, filtration.num_vertices)`` whose columns are
+                  the Euclidean coordinates of the vertices.
+   :param max_num_threads: Keyword-only hint for the maximum number of parallel threads to use.
+                           If ``None``, the number of threads is chosen automatically by Intel OneAPI TBB.
+   :param exact_precision: Keyword-only flag selecting exact arithmetic vs. hybrid double
+                           precision with automatic exact fallback (default ``False``).
+
+   :raises ValueError: If ``points`` does not have ``filtration.num_vertices`` columns, has non-positive
+       ambient dimension, contains non-finite coordinates, or if ``max_num_threads`` is
+       non-positive.
+
+   .. seealso:: :func:`delaunay_cech`
 
 

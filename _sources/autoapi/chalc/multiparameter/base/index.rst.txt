@@ -1,0 +1,222 @@
+chalc.multiparameter.base
+=========================
+
+.. py:module:: chalc.multiparameter.base
+
+.. autoapi-nested-parse::
+
+   Base class and shared validation helpers for multiparameter chromatic filtrations.
+
+   Defines :class:`MultiparameterChromaticFiltration`, the common Python wrapper shared by
+   :class:`~chalc.multiparameter.alpha.MultiparameterChromaticAlpha`,
+   :class:`~chalc.multiparameter.delaunay_cech.MultiparameterChromaticDelCech`, and
+   :class:`~chalc.multiparameter.delaunay_rips.MultiparameterChromaticDelRips`.
+
+
+
+Classes
+-------
+
+.. autoapisummary::
+
+   chalc.multiparameter.base.MultiparameterChromaticFiltration
+
+
+Module Contents
+---------------
+
+.. py:class:: MultiparameterChromaticFiltration(points_f64: PointArray, unique_colours: tuple[int, ...], canonical_colours: numpy.ndarray[tuple[int], numpy.dtype[numpy.uint8]], engine: chalc.multiparameter._core.ChromaticMultifiltrationBase)
+
+   Base class for multiparameter chromatic filtrations on ``Del(X, mu)``.
+
+   Given a finite coloured point cloud :math:`(X, \mu)` in :math:`\mathbb{R}^d` with
+   :math:`s` distinct colours, the underlying simplicial complex at infinite radii is
+   the chromatic Delaunay triangulation :math:`\mathrm{Del}(X, \mu)`. Concrete
+   subclasses (:class:`~chalc.multiparameter.alpha.MultiparameterChromaticAlpha`,
+   :class:`~chalc.multiparameter.delaunay_cech.MultiparameterChromaticDelCech`, and
+   :class:`~chalc.multiparameter.delaunay_rips.MultiparameterChromaticDelRips`) wrap
+   their corresponding C++ engines in :mod:`chalc.multiparameter._core`, while sharing
+   input validation, properties, and ``multipers`` / RIVET export from this base class.
+
+
+   .. py:property:: base_complex
+      :type: chalc.filtration.Filtration
+
+
+      Underlying chromatic Delaunay triangulation :math:`\mathcal{A}_{\infty}(X, \mu)`.
+
+
+   .. py:property:: colour_values
+      :type: tuple[int, ...]
+
+
+      Sorted original colour labels corresponding to parameter axes ``0, ..., s - 1``.
+
+
+   .. py:property:: colours
+      :type: numpy.ndarray[tuple[int], numpy.dtype[numpy.uint8]]
+
+
+      Canonicalised vertex colour indices in ``{0, ..., num_parameters - 1}``.
+
+
+   .. py:property:: dimension
+      :type: int
+
+
+      Maximum simplex dimension of the underlying chromatic Delaunay complex.
+
+
+   .. py:method:: filtration_at(radii: collections.abc.Sequence[float] | numpy.ndarray, *, max_num_threads: int | None = None) -> chalc.filtration.Filtration
+
+      Return the simplicial complex at non-negative parameter ``radii`` as a ``Filtration``.
+
+      Vertex colours on the returned ``Filtration`` are set to canonicalised parameter
+      indices ``0, ..., num_parameters - 1`` (matching :attr:`colours`, where index
+      ``k`` corresponds to the original input colour ``colour_values[k]``). Filtration
+      values of all present simplices are set to ``0.0`` so the result can be passed
+      directly to :func:`chalc.plotting.draw_filtration`.
+
+      :param radii: Non-negative parameter vector of length :attr:`num_parameters`.
+      :param max_num_threads: Maximum number of worker threads to use for this query.
+                              If ``None``, inherits :attr:`max_num_threads` from construction
+                              (which defaults to automatic hardware concurrency). Pass ``1`` for
+                              sequential execution.
+
+      :returns: A :class:`chalc.filtration.Filtration` containing all simplices born at
+                ``radii``.
+
+      :raises ValueError: If ``radii`` has wrong length, contains any negative entry, or
+          ``max_num_threads <= 0``.
+
+
+
+   .. py:method:: is_born(simplex: collections.abc.Sequence[int], radii: collections.abc.Sequence[float] | numpy.ndarray) -> bool
+
+      Check whether ``simplex`` is present in the filtration at parameter ``radii``.
+
+      :param simplex: Vertex indices of a candidate simplex.
+      :param radii: Parameter vector :math:`\mathbf{r} \in \mathbb{R}^s` ordered by
+                    canonical colour index (matching :attr:`colour_values`).
+
+      :returns: ``True`` if ``simplex`` belongs to :attr:`base_complex` and is born by
+                parameter ``radii``, ``False`` otherwise.
+
+      :raises ValueError: If ``radii`` does not have length :attr:`num_parameters`, or if
+          ``simplex`` contains negative or duplicate vertex indices.
+
+
+
+   .. py:property:: max_num_threads
+      :type: int | None
+
+
+      Default thread limit configured at construction, or ``None`` for automatic.
+
+
+   .. py:property:: num_parameters
+      :type: int
+
+
+      Number of distinct colours (filtration parameters).
+
+
+   .. py:property:: points
+      :type: PointArray
+
+
+      Point cloud array of shape ``(d, n)`` with columns in :math:`\mathbb{R}^d`.
+
+
+   .. py:property:: simplices_by_dim
+      :type: list[list[SimplexTuple]]
+
+
+      Sorted lists of canonical vertex tuples grouped by simplex dimension.
+
+
+   .. py:method:: slice_along_ray(direction: collections.abc.Sequence[float] | numpy.ndarray, *, t_max: float | None = None, tol: float = 1e-10, max_num_threads: int | None = None) -> chalc.filtration.Filtration
+
+      Compute the 1-parameter slice :math:`t \mapsto K_{t \mathbf{q}}` along ``direction``.
+
+      Vertex colours on the returned ``Filtration`` use canonicalised parameter indices
+      ``0, ..., num_parameters - 1`` (matching :attr:`colours`, where index ``k``
+      corresponds to the original input colour ``colour_values[k]``).
+
+      :param direction: Non-negative, non-zero ray direction
+                        :math:`\mathbf{q} \in \mathbb{R}_{\ge 0}^s`.
+      :param t_max: Optional non-negative cutoff for birth times. If ``None``, all
+                    simplices that eventually enter along ``direction`` are included.
+      :param tol: Binary-search tolerance for non-closed-form simplex birth times.
+      :param max_num_threads: Maximum number of worker threads to use for this query.
+                              If ``None``, inherits :attr:`max_num_threads` from construction. Pass
+                              ``1`` for sequential execution.
+
+      :returns: A 1-parameter :class:`chalc.filtration.Filtration` recording the birth time
+                of every simplex that enters along ``direction`` (up to ``t_max`` if given).
+
+      :raises ValueError: If ``direction`` has wrong length, has any negative entry, is the
+          zero vector, ``t_max < 0``, or ``max_num_threads <= 0``.
+
+
+
+   .. py:method:: to_multicritical_grid(grid: collections.abc.Sequence[collections.abc.Sequence[float] | numpy.ndarray], *, as_indices: bool = False, max_num_threads: int | None = None) -> dict[SimplexTuple, list[tuple[float, ...]] | list[tuple[int, ...]]]
+
+      Discretize the multifiltration onto a finite grid as Pareto-minimal critical grades.
+
+      :param grid: Sequence of :attr:`num_parameters` strictly increasing 1D coordinate
+                   arrays, ordered by canonical colour index (matching :attr:`colour_values`).
+      :param as_indices: If ``True``, return integer grid index tuples instead of floating-point
+                         coordinate tuples.
+      :param max_num_threads: Maximum number of worker threads to use for this query.
+                              If ``None``, inherits :attr:`max_num_threads` from construction. Pass
+                              ``1`` for sequential execution.
+
+      :returns: Dictionary mapping each simplex (sorted vertex tuple) born somewhere on
+                ``grid`` to its list of incomparable Pareto-minimal critical birth points.
+
+      :raises ValueError: If ``grid`` has wrong length, any axis is empty or not strictly
+          increasing, or ``max_num_threads <= 0``.
+
+
+
+   .. py:method:: to_multipers(grid: collections.abc.Sequence[collections.abc.Sequence[float] | numpy.ndarray], *, squeeze: bool = False, max_num_threads: int | None = None) -> Any
+
+      Export the grid-discretized multifiltration to a ``multipers.SimplexTreeMulti``.
+
+      Requires the optional ``multipers`` package (prebuilt wheels are available on
+      Python <= 3.13).
+
+      :param grid: Sequence of :attr:`num_parameters` strictly increasing 1D coordinate
+                   arrays.
+      :param squeeze: If ``True``, squeeze filtration values to integer grid coordinates
+                      via ``SimplexTreeMulti.grid_squeeze``.
+      :param max_num_threads: Maximum number of worker threads to use during grid
+                              discretization. If ``None``, inherits :attr:`max_num_threads` from
+                              construction.
+
+      :returns: A ``kcritical=True`` ``multipers.SimplexTreeMulti`` instance ready for
+                ``mp.Slicer``, ``mp.signed_measure``, and ``mp.module_approximation``.
+
+      :raises ImportError: If ``multipers`` is not installed.
+      :raises ValueError: If ``grid`` is invalid or ``max_num_threads <= 0``.
+
+
+
+   .. py:method:: to_rivet_bifiltration(grid: collections.abc.Sequence[collections.abc.Sequence[float] | numpy.ndarray], *, axis_labels: tuple[str, str] = ('r_0', 'r_1'), max_num_threads: int | None = None) -> str
+
+      Format a 2-parameter grid discretization as a RIVET ``bifiltration`` text file.
+
+      :param grid: Pair of strictly increasing 1D coordinate arrays.
+      :param axis_labels: Two axis names written into the RIVET header lines.
+      :param max_num_threads: Maximum number of worker threads to use during grid
+                              discretization. If ``None``, inherits :attr:`max_num_threads` from
+                              construction.
+
+      :returns: UTF-8 text string formatted in the RIVET ``bifiltration`` file format.
+
+      :raises ValueError: If :attr:`num_parameters` is not equal to 2, ``grid`` is invalid,
+          or ``max_num_threads <= 0``.
+
+
+
