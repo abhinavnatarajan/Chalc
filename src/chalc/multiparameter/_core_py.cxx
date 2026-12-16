@@ -47,8 +47,8 @@ auto validate_colour_index(const int raw_colour, const char* arg_name) -> Colour
 // tuple of `int`.
 [[nodiscard]]
 auto grid_tuple_to_py_int(const GridTuple& corner) -> py::tuple {
-	py::tuple tuple(corner.size);
-	for (uint8_t pos = 0; pos < corner.size; ++pos) {
+	py::tuple tuple(corner.size());
+	for (uint8_t pos = 0; pos < corner.size(); ++pos) {
 		tuple[pos] = py::int_(corner[pos]);
 	}
 	return tuple;
@@ -59,8 +59,8 @@ auto grid_tuple_to_py_int(const GridTuple& corner) -> py::tuple {
 [[nodiscard]]
 auto grid_tuple_to_py_float(const GridTuple& corner, const std::vector<Eigen::VectorXd>& axes)
 	-> py::tuple {
-	py::tuple tuple(corner.size);
-	for (uint8_t pos = 0; pos < corner.size; ++pos) {
+	py::tuple tuple(corner.size());
+	for (uint8_t pos = 0; pos < corner.size(); ++pos) {
 		tuple[pos] = py::float_(axes[pos][corner[pos]]);
 	}
 	return tuple;
@@ -83,8 +83,7 @@ auto py_tuple_to_grid_tuple(const py::sequence& seq) -> GridTuple {
 	if (len > chalc::MAX_NUM_COLOURS) {
 		throw std::invalid_argument("Grid tuple length exceeds MAX_NUM_COLOURS.");
 	}
-	GridTuple tuple;
-	tuple.size = static_cast<uint8_t>(len);
+	GridTuple tuple(static_cast<uint8_t>(len));
 	for (size_t pos = 0; pos < len; ++pos) {
 		tuple[pos] = py::cast<int>(seq[pos]);
 	}

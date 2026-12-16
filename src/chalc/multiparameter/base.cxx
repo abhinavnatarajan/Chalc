@@ -997,8 +997,7 @@ auto ChromaticMultifiltrationBase::embed_indices(
 	std::vector<GridTuple> embedded;
 	embedded.reserve(sub_corners.size());
 	for (const GridTuple& sub_corner: sub_corners) {
-		GridTuple full_corner;
-		full_corner.size = num_parameters_;
+		GridTuple full_corner{num_parameters_};
 		for (size_t pos = 0; pos < present_cols.size(); ++pos) {
 			full_corner[present_cols[pos]] = sub_corner[pos];
 		}
@@ -1110,8 +1109,7 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 	// can be skipped immediately without calling `min_radius_for_colour`.
 	std::vector<GridTuple> zero_frontier;
 
-	GridTuple other_idx;
-	other_idx.size = num_other;
+	GridTuple other_idx{num_other};
 	// Running strict upper bound along the innermost outer axis: as the last
 	// outer coordinate increases, the minimal `drop_idx` can only decrease, so
 	// only values strictly below `j_ub` can produce non-dominated corners.
@@ -1180,8 +1178,7 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 						if (*j_min == 0) {
 							zero_frontier.push_back(other_idx);
 						}
-						GridTuple full_corner;
-						full_corner.size = num_parameters_;
+						GridTuple full_corner{num_parameters_};
 						for (uint8_t pos = 0; pos < num_other; ++pos) {
 							full_corner[other_cols[pos]] = other_idx[pos];
 						}
@@ -1225,8 +1222,7 @@ auto ChromaticMultifiltrationBase::minimal_grid_indices_nd(
 
 	Eigen::VectorXd        radii_buf = Eigen::VectorXd::Zero(num_parameters_);
 	std::vector<GridTuple> born_indices;
-	GridTuple              sub_idx;
-	sub_idx.size = num_present;
+	GridTuple              sub_idx{num_present};
 
 	do {
 		for (uint8_t pos = 0; pos < num_present; ++pos) {
@@ -1272,8 +1268,7 @@ auto ChromaticMultifiltrationBase::grid_corners_mono(
 	if (!birth_idx.has_value()) {
 		return {};
 	}
-	GridTuple corner;
-	corner.size = num_parameters_;
+	GridTuple corner{num_parameters_};
 	corner[col] = *birth_idx;
 	return {corner};
 }

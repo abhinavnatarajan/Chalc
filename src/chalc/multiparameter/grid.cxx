@@ -42,7 +42,7 @@ auto dominated_by_frontier(
 	const GridTuple&                 query,
 	const std::span<const GridTuple> frontier
 ) noexcept -> bool {
-	const uint8_t num_coords = query.size;
+	const uint8_t num_coords = query.size();
 	for (const GridTuple& frontier_pt: frontier) {
 		bool all_coords_le = true;
 		for (uint8_t pos = 0; pos < num_coords; ++pos) {
@@ -65,8 +65,9 @@ auto pareto_minimal(std::vector<GridTuple> points) -> std::vector<GridTuple> {
 	// Sorting lexicographically guarantees that any tuple dominating `candidate`
 	// has already been processed and (by transitivity) some minimal element
 	// dominating `candidate` already sits in `frontier`.
-	std::sort(points.begin(), points.end());
-	points.erase(std::unique(points.begin(), points.end()), points.end());
+	std::ranges::sort(points);
+	const auto [first_dup, end_it] = std::ranges::unique(points);
+	points.erase(first_dup, end_it);
 
 	std::vector<GridTuple> frontier;
 	frontier.reserve(points.size());
@@ -149,7 +150,7 @@ auto intersect_upper_sets_nd(const std::span<const std::vector<GridTuple>* const
 	// Fold each facet's upper set into `accumulated` via coordinatewise joins
 	// followed by immediate Pareto reduction to keep intermediate frontiers small.
 	std::vector<GridTuple> accumulated = *facet_corners[0];
-	const uint8_t          num_params  = accumulated[0].size;
+	const uint8_t          num_params  = accumulated[0].size();
 	std::vector<GridTuple> joins;
 
 	for (size_t facet_idx = 1; facet_idx < facet_corners.size(); ++facet_idx) {
@@ -158,8 +159,7 @@ auto intersect_upper_sets_nd(const std::span<const std::vector<GridTuple>* const
 		joins.reserve(accumulated.size() * next_corners.size());
 		for (const GridTuple& pt_a: accumulated) {
 			for (const GridTuple& pt_b: next_corners) {
-				GridTuple joined;
-				joined.size = num_params;
+				GridTuple joined{num_params};
 				for (uint8_t coord = 0; coord < num_params; ++coord) {
 					joined[coord] = std::max(pt_a[coord], pt_b[coord]);
 				}

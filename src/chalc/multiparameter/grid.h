@@ -5,9 +5,11 @@
 #include <array>
 #include <chalc/filtration/filtration.h>
 #include <chalc/multiparameter/_solver.h>
+#include <compare>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace chalc::multiparameter {
@@ -49,38 +51,51 @@ inline constexpr double DEFAULT_RAY_BISECT_TOL = 1e-10;
 // and upper-set intersections.
 class GridTuple {
   private:
-	std::array<int, MAX_NUM_COLOURS> coords{};
+	uint8_t                          size_{0};
+	std::array<int, MAX_NUM_COLOURS> coords_{};
 
   public:
-	uint8_t size{0};
+	GridTuple() = default;
+
+	explicit constexpr GridTuple(const uint8_t size) {
+		if (size > MAX_NUM_COLOURS) {
+			throw std::invalid_argument("Grid tuple length exceeds MAX_NUM_COLOURS.");
+		}
+		size_ = size;
+	}
+
+	[[nodiscard]]
+	constexpr auto size() const noexcept -> uint8_t {
+		return size_;
+	}
 
 	[[nodiscard]]
 	static constexpr auto make_pair(const int first_idx, const int second_idx) noexcept
 		-> GridTuple {
-		GridTuple tuple;
-		tuple.size      = 2;
-		tuple.coords[0] = first_idx;
-		tuple.coords[1] = second_idx;
+		GridTuple tuple{};
+		tuple.size_      = 2;
+		tuple.coords_[0] = first_idx;
+		tuple.coords_[1] = second_idx;
 		return tuple;
 	}
 
 	[[nodiscard]]
 	constexpr auto operator[](const size_t idx) noexcept -> int& {
-		return coords[idx];
+		return coords_[idx];
 	}
 
 	[[nodiscard]]
 	constexpr auto operator[](const size_t idx) const noexcept -> int {
-		return coords[idx];
+		return coords_[idx];
 	}
 
 	[[nodiscard]]
 	constexpr auto operator==(const GridTuple& other) const noexcept -> bool {
-		if (size != other.size) {
+		if (size_ != other.size_) {
 			return false;
 		}
-		for (uint8_t pos = 0; pos < size; ++pos) {
-			if (coords[pos] != other.coords[pos]) {
+		for (uint8_t pos = 0; pos < size_; ++pos) {
+			if (coords_[pos] != other.coords_[pos]) {
 				return false;
 			}
 		}
@@ -88,14 +103,14 @@ class GridTuple {
 	}
 
 	[[nodiscard]]
-	constexpr auto operator<(const GridTuple& other) const noexcept -> bool {
-		const uint8_t common_len = std::min(size, other.size);
+	constexpr auto operator<=>(const GridTuple& other) const noexcept -> std::strong_ordering {
+		const uint8_t common_len = std::min(size_, other.size_);
 		for (uint8_t pos = 0; pos < common_len; ++pos) {
-			if (coords[pos] != other.coords[pos]) {
-				return coords[pos] < other.coords[pos];
+			if (const auto cmp = (coords_[pos] <=> other.coords_[pos]); std::is_neq(cmp)) {
+				return cmp;
 			}
 		}
-		return size < other.size;
+		return size_ <=> other.size_;
 	}
 };
 
@@ -105,7 +120,7 @@ class GridTuple {
 // when skipping the remainder of the innermost row).
 //
 // Preconditions:
-//   - `indices.size == axis_lengths.size()`.
+//   - `indices.size() == axis_lengths.size()`.
 //   - `carry_pos < static_cast<int>(axis_lengths.size())`.
 //
 // Returns true if the odometer advanced to a valid next tuple, or false once
