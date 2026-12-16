@@ -30,13 +30,9 @@ Here are some key features of Chalc:
 #. Parallelism is used wherever possible to speed up geometric computations (unless explicitly disabled).
 #. Dedicated optimizations used internally for low-dimensional point clouds.
 
-There are no constraints on the dimensionality of the point clouds that Chalc can handle, and up to 16 colours are supported.
-However, the package is primarily intended for 2D and 3D point clouds with two or three colours and a few thousand points.
-You may run into significant memory bottlenecks in higher dimensions or with more colours unless you have very few points.
-
-    Note that the speedup from parallelism is not linear and depends on the system memory bandwidth, since the computations are memory bound.
-    In practice, the higher the data transfer rate of the system RAM, the better the scaling.
-    On a laptop, even 2 threads might be sufficient to saturate the memory bus.
+There are no hard-coded constraints on the dimensionality of the point clouds that Chalc can handle, and up to 16 colours are supported.
+However, the package is primarily intended for 2D and 3D point clouds with a few colours and a few thousand points.
+Higher dimensions and more colours are bottlenecked primarily by memory requirements.
 
 Contributing
 ------------
