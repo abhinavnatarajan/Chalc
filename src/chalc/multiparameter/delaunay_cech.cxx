@@ -701,8 +701,17 @@ auto delcech_three_equal_ball_dist_nd(
 	return result;
 }
 
-DelCechEngine::DelCechEngine(Eigen::MatrixXd points, std::vector<Colour> colours) :
-	ChromaticMultifiltrationBase(std::move(points), std::move(colours), BaseComplexKind::DelCech) {}
+DelCechEngine::DelCechEngine(
+	Eigen::MatrixXd          points,
+	std::vector<Colour>      colours,
+	const std::optional<int> max_num_threads
+) :
+	ChromaticMultifiltrationBase(
+		std::move(points),
+		std::move(colours),
+		BaseComplexKind::DelCech,
+		max_num_threads
+	) {}
 
 auto DelCechEngine::get_mono_radius(
 	const Index                  dim,

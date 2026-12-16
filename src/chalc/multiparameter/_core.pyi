@@ -38,12 +38,17 @@ class AlphaEngine(ChromaticMultifiltrationBase):
 		self,
 		points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 		colours: typing.Annotated[numpy.typing.NDArray[numpy.uint8], "[m, 1]"],
+		*,
+		max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	) -> None: ...
 	def poly_aff_dim(self, simplex: collections.abc.Sequence) -> int: ...
 
 class ChromaticMultifiltrationBase:
 	def filtration_at(
-		self, radii: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, 1]"]
+		self,
+		radii: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, 1]"],
+		*,
+		max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	) -> chalc.filtration.Filtration: ...
 	def grid_corners_drop_axis(
 		self,
@@ -95,6 +100,7 @@ class ChromaticMultifiltrationBase:
 		*,
 		t_max: typing.SupportsFloat | typing.SupportsIndex | None = None,
 		tol: typing.SupportsFloat | typing.SupportsIndex = 1e-10,
+		max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	) -> chalc.filtration.Filtration: ...
 	def to_multicritical_grid(
 		self,
@@ -103,11 +109,14 @@ class ChromaticMultifiltrationBase:
 		],
 		*,
 		as_indices: bool = False,
+		max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	) -> dict: ...
 	@property
 	def base_complex(self) -> chalc.filtration.Filtration: ...
 	@property
 	def dimension(self) -> int: ...
+	@property
+	def max_num_threads(self) -> int | None: ...
 	@property
 	def num_parameters(self) -> int: ...
 
@@ -116,6 +125,8 @@ class DelCechEngine(ChromaticMultifiltrationBase):
 		self,
 		points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 		colours: typing.Annotated[numpy.typing.NDArray[numpy.uint8], "[m, 1]"],
+		*,
+		max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	) -> None: ...
 
 class DelRipsEngine(ChromaticMultifiltrationBase):
@@ -123,6 +134,8 @@ class DelRipsEngine(ChromaticMultifiltrationBase):
 		self,
 		points: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, n]"],
 		colours: typing.Annotated[numpy.typing.NDArray[numpy.uint8], "[m, 1]"],
+		*,
+		max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
 	) -> None: ...
 
 def corners_from_curve_2d(

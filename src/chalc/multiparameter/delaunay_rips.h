@@ -20,7 +20,11 @@ class DelRipsEngine final : public ChromaticMultifiltrationBase {
   public:
 	// Construct the multiparameter Delaunay--Rips engine on the unweighted
 	// chromatic Delaunay complex Del(X, mu) and precompute all 1-simplex lengths.
-	DelRipsEngine(Eigen::MatrixXd points, std::vector<Colour> colours);
+	DelRipsEngine(
+		Eigen::MatrixXd     points,
+		std::vector<Colour> colours,
+		std::optional<int>  max_num_threads = std::nullopt
+	);
 
   protected:
 	// Flag-complex cutoff: every simplex of dimension >= 2 is determined by its

@@ -56,7 +56,13 @@ class MultiparameterChromaticAlpha(MultiparameterChromaticFiltration):
 	polyhedron reduced to its intrinsic affine dimension ``aff_dim``.
 	"""
 
-	def __init__(self, points: ArrayLike, colours: Sequence[int] | np.ndarray) -> None:
+	def __init__(
+		self,
+		points: ArrayLike,
+		colours: Sequence[int] | np.ndarray,
+		*,
+		max_num_threads: int | None = None,
+	) -> None:
 		r"""Construct the multiparameter chromatic alpha filtration.
 
 		Calls the C++ ``AlphaEngine``, which runs 1-parameter chromatic alpha once to
@@ -69,15 +75,24 @@ class MultiparameterChromaticAlpha(MultiparameterChromaticFiltration):
 				points in :math:`\mathbb{R}^d` (:math:`d \ge 1`).
 			colours: Sequence or 1D NumPy array of length ``n`` assigning an integer
 				colour label to each point.
+			max_num_threads: Maximum number of worker threads to use during base-complex
+				construction and as the default for subsequent queries
+				(:meth:`filtration_at`, :meth:`slice_along_ray`,
+				:meth:`to_multicritical_grid`). If ``None``, uses automatic hardware
+				concurrency; pass ``1`` for sequential execution.
 
 		Raises:
 			ValueError: If ``points`` or ``colours`` fails validation (see
-				:class:`MultiparameterChromaticFiltration`).
+				:class:`MultiparameterChromaticFiltration`), or ``max_num_threads <= 0``.
 		"""
 		points_f64, unique_colours, canonical_colours = _validate_points_and_colours(
 			points, colours
 		)
-		self._alpha_engine = _core.AlphaEngine(points_f64, canonical_colours)
+		self._alpha_engine = _core.AlphaEngine(
+			points_f64,
+			canonical_colours,
+			max_num_threads=max_num_threads,
+		)
 		super().__init__(points_f64, unique_colours, canonical_colours, self._alpha_engine)
 
 	def _poly_aff_dim(self, verts: SimplexTuple) -> int:

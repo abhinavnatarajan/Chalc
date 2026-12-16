@@ -214,9 +214,13 @@ struct AlphaPolyhedron {
 class AlphaEngine final : public ChromaticMultifiltrationBase {
   public:
 	// Construct the multiparameter chromatic alpha engine from a (d x n) point
-	// cloud and canonical colour labels, building `alpha_parallel<DOUBLE>` once
-	// and extracting the same-colour Voronoi adjacency graph.
-	AlphaEngine(Eigen::MatrixXd points, std::vector<Colour> colours);
+	// cloud and canonical colour labels, building 1-parameter chromatic alpha
+	// once and extracting the same-colour Voronoi adjacency graph.
+	AlphaEngine(
+		Eigen::MatrixXd     points,
+		std::vector<Colour> colours,
+		std::optional<int>  max_num_threads = std::nullopt
+	);
 
 	// Diagnostic helper returning the intrinsic affine dimension of P(simplex),
 	// or -1 if `simplex` is not present in `base_complex_`.

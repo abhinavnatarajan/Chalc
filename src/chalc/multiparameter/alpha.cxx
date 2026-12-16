@@ -1257,8 +1257,17 @@ auto intersect_halfplanes_2d(
 	};
 }
 
-AlphaEngine::AlphaEngine(Eigen::MatrixXd points, std::vector<Colour> colours) :
-	ChromaticMultifiltrationBase(std::move(points), std::move(colours), BaseComplexKind::Alpha) {
+AlphaEngine::AlphaEngine(
+	Eigen::MatrixXd          points,
+	std::vector<Colour>      colours,
+	const std::optional<int> max_num_threads
+) :
+	ChromaticMultifiltrationBase(
+		std::move(points),
+		std::move(colours),
+		BaseComplexKind::Alpha,
+		max_num_threads
+	) {
 	const Index num_points = base_complex_.num_vertices();
 	const Index max_dim    = base_complex_.dimension();
 

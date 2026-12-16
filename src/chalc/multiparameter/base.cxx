@@ -5,6 +5,10 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <oneapi/tbb/blocked_range.h>
+#include <oneapi/tbb/parallel_for.h>
+#include <oneapi/tbb/task_arena.h>
+#include <oneapi/tbb/task_group.h>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -17,22 +21,86 @@ namespace {
 // before spilling to heap allocation (covers simplices up to dimension 63).
 constexpr size_t SIMPLEX_STACK_CAP = 64;
 
+// TBB parallelization thresholds and grain sizes for multiparameter queries.
+// Because individual 3D Alpha / DelCech grid sweeps can vary sharply in cost
+// (from O(1) monochromatic lookups to multi-millisecond NLopt 3-colour solves),
+// the grid grain size is kept small so TBB's auto_partitioner can work-steal
+// evenly without straggler tails.
+constexpr Index PARALLEL_GRID_SIMPLEX_THRESHOLD = 64;
+constexpr Index PARALLEL_GRID_GRAIN_SIZE        = 16;
+constexpr Index PARALLEL_HELLY_THRESHOLD        = 512;
+constexpr Index PARALLEL_HELLY_GRAIN_SIZE       = 256;
+constexpr Index PARALLEL_RAY_THRESHOLD          = 128;
+constexpr Index PARALLEL_RAY_GRAIN_SIZE         = 32;
+constexpr Index PARALLEL_FILT_THRESHOLD         = 256;
+constexpr Index PARALLEL_FILT_GRAIN_SIZE        = 64;
+
+// Validate an optional thread-count cap, rejecting non-positive values.
+void validate_max_num_threads(const std::optional<int> max_num_threads) {
+	if (max_num_threads.has_value() && *max_num_threads <= 0) {
+		throw std::invalid_argument("`max_num_threads` must be positive.");
+	}
+}
+
+// Construct a OneAPI TBB task arena matching the 1-parameter `chalc::chromatic`
+// threading convention (one hardware thread per physical core to avoid SMT
+// contention on floating-point and solver workloads).
+[[nodiscard]]
+auto make_task_arena(const std::optional<int> max_num_threads) -> oneapi::tbb::task_arena {
+	return oneapi::tbb::task_arena(
+		oneapi::tbb::task_arena::constraints{
+			.numa_id         = oneapi::tbb::task_arena::automatic,
+			.max_concurrency = max_num_threads.value_or(int{oneapi::tbb::task_arena::automatic}),
+			.core_type       = oneapi::tbb::task_arena::automatic,
+			.max_threads_per_core = 1,
+		}
+	);
+}
+
 // Validate inputs and construct the underlying 1-parameter chromatic complex
-// selected by `complex_kind` (`Delaunay`, `DelCech`, or `Alpha`).
+// selected by `complex_kind` (`Delaunay`, `DelCech`, or `Alpha`), honouring
+// `max_num_threads` (sequential execution when `*max_num_threads == 1`).
 [[nodiscard]]
 auto build_base_complex(
 	const Eigen::MatrixXd&     points,
 	const std::vector<Colour>& colours,
-	const BaseComplexKind      complex_kind
+	const BaseComplexKind      complex_kind,
+	const std::optional<int>   max_num_threads
 ) -> Filtration {
 	validate_point_cloud_and_colours(points, colours);
+	validate_max_num_threads(max_num_threads);
+	const bool force_serial = max_num_threads.has_value() && *max_num_threads == 1;
 	switch (complex_kind) {
 		case BaseComplexKind::Delaunay :
+			if (force_serial) {
+				return chalc::delaunay<CGAL::Sequential_tag>(points, colours);
+			}
+			if (max_num_threads.has_value()) {
+				std::optional<Filtration> complex;
+				make_task_arena(max_num_threads).execute([&]() -> void {
+					complex.emplace(chalc::delaunay<CGAL::Parallel_tag>(points, colours));
+				});
+				return std::move(*complex);
+			}
 			return chalc::delaunay<CGAL::Parallel_tag>(points, colours);
 		case BaseComplexKind::DelCech :
-			return chalc::delaunay_cech_parallel<ArithmeticPrecision::DOUBLE>(points, colours);
+			if (force_serial) {
+				return chalc::delaunay_cech<ArithmeticPrecision::DOUBLE>(points, colours);
+			}
+			return chalc::delaunay_cech_parallel<ArithmeticPrecision::DOUBLE>(
+				points,
+				colours,
+				max_num_threads
+			);
 		case BaseComplexKind::Alpha :
-			return chalc::alpha_parallel<ArithmeticPrecision::DOUBLE>(points, colours);
+			if (force_serial) {
+				return chalc::alpha<ArithmeticPrecision::DOUBLE>(points, colours);
+			}
+			return chalc::alpha_parallel<ArithmeticPrecision::DOUBLE>(
+				points,
+				colours,
+				max_num_threads
+			);
 	}
 	throw std::invalid_argument("Unsupported BaseComplexKind.");
 }
@@ -62,13 +130,15 @@ void validate_point_cloud_and_colours(
 }
 
 ChromaticMultifiltrationBase::ChromaticMultifiltrationBase(
-	Eigen::MatrixXd       points,
-	std::vector<Colour>   colours,
-	const BaseComplexKind complex_kind
+	Eigen::MatrixXd          points,
+	std::vector<Colour>      colours,
+	const BaseComplexKind    complex_kind,
+	const std::optional<int> max_num_threads
 ) :
 	points_(std::move(points)),
 	colours_(std::move(colours)),
-	base_complex_(build_base_complex(points_, colours_, complex_kind)) {
+	base_complex_(build_base_complex(points_, colours_, complex_kind, max_num_threads)),
+	default_max_num_threads_(max_num_threads) {
 	Colour max_colour = 0;
 	for (const Colour col: colours_) {
 		max_colour = std::max(max_colour, col);
@@ -402,13 +472,26 @@ auto ChromaticMultifiltrationBase::is_born(
 	return is_born_unchecked(dim, id, verts_of(dim, id), radii);
 }
 
+auto ChromaticMultifiltrationBase::resolve_max_num_threads(
+	const std::optional<int> override_threads
+) const -> std::optional<int> {
+	if (override_threads.has_value()) {
+		validate_max_num_threads(override_threads);
+		return override_threads;
+	}
+	return default_max_num_threads_;
+}
+
 auto ChromaticMultifiltrationBase::filtration_at(
-	const Eigen::Ref<const Eigen::VectorXd>& radii
+	const Eigen::Ref<const Eigen::VectorXd>& radii,
+	const std::optional<int>                 max_num_threads
 ) const -> Filtration {
 	validate_radii(radii);
 	if ((radii.array() < 0.0).any()) {
 		throw std::invalid_argument("Radii must be non-negative for `filtration_at`.");
 	}
+	const std::optional<int> eff_threads  = resolve_max_num_threads(max_num_threads);
+	const bool               use_parallel = !eff_threads.has_value() || *eff_threads > 1;
 
 	const Index num_points = base_complex_.num_vertices();
 	const Index max_dim    = base_complex_.dimension();
@@ -419,15 +502,20 @@ auto ChromaticMultifiltrationBase::filtration_at(
 		subcomplex.set_vertex_colour(vert, colours_[vert]);
 	}
 
+	std::optional<oneapi::tbb::task_arena> arena;
+
 	// Sweep bottom-up by dimension so every simplex can skip geometric checks
 	// if any codimension-1 facet failed to be born (downward closure), and
 	// simplices above `facet_dim` are accepted directly once all facets are born.
+	// Within each dimension, birth flags are evaluated independently into
+	// `cur_dim_born` (optionally in parallel) and then inserted serially in
+	// ascending simplex ID order so the output `Filtration` is deterministic.
 	std::vector<uint8_t> prev_dim_born(num_points, 1);
 	for (Index dim = 1; dim <= max_dim; ++dim) {
 		const Index          num_simplices = base_complex_.size_in_dimension(dim);
 		std::vector<uint8_t> cur_dim_born(num_simplices, 0);
 
-		for (Index id = 0; id < num_simplices; ++id) {
+		const auto eval_simplex = [&](const Index id) -> void {
 			if (dim > facet_dim || dim >= 2) {
 				bool all_facets_born = true;
 				base_complex_.for_each_facet(dim, id, [&](const Index facet_id) -> void {
@@ -436,14 +524,38 @@ auto ChromaticMultifiltrationBase::filtration_at(
 					}
 				});
 				if (!all_facets_born) {
-					continue;
+					return;
 				}
 			}
 
-			const auto verts = verts_of(dim, id);
-			if (dim > facet_dim || is_born_unchecked(dim, id, verts, radii)) {
-				subcomplex.add_simplex_sorted_unchecked(verts, 0.0);
+			if (dim > facet_dim || is_born_unchecked(dim, id, verts_of(dim, id), radii)) {
 				cur_dim_born[id] = 1;
+			}
+		};
+
+		if (use_parallel && dim <= facet_dim && num_simplices >= PARALLEL_FILT_THRESHOLD) {
+			if (!arena.has_value()) {
+				arena.emplace(make_task_arena(eff_threads));
+			}
+			arena->execute([&]() -> void {
+				oneapi::tbb::parallel_for(
+					oneapi::tbb::blocked_range<Index>(0, num_simplices, PARALLEL_FILT_GRAIN_SIZE),
+					[&](const oneapi::tbb::blocked_range<Index>& range) -> void {
+						for (Index id = range.begin(); id != range.end(); ++id) {
+							eval_simplex(id);
+						}
+					}
+				);
+			});
+		} else {
+			for (Index id = 0; id < num_simplices; ++id) {
+				eval_simplex(id);
+			}
+		}
+
+		for (Index id = 0; id < num_simplices; ++id) {
+			if (cur_dim_born[id] != 0) {
+				subcomplex.add_simplex_sorted_unchecked(verts_of(dim, id), 0.0);
 			}
 		}
 		prev_dim_born = std::move(cur_dim_born);
@@ -626,7 +738,8 @@ auto ChromaticMultifiltrationBase::ray_birth(
 auto ChromaticMultifiltrationBase::slice_along_ray(
 	const Eigen::Ref<const Eigen::VectorXd>& direction,
 	const std::optional<double>              t_max,
-	const double                             tol
+	const double                             tol,
+	const std::optional<int>                 max_num_threads
 ) const -> Filtration {
 	validate_radii(direction);
 	if ((direction.array() < 0.0).any() || !(direction.maxCoeff() > 0.0)) {
@@ -635,6 +748,8 @@ auto ChromaticMultifiltrationBase::slice_along_ray(
 	if (t_max.has_value() && *t_max < 0.0) {
 		throw std::invalid_argument("`t_max` must be non-negative.");
 	}
+	const std::optional<int> eff_threads  = resolve_max_num_threads(max_num_threads);
+	const bool               use_parallel = !eff_threads.has_value() || *eff_threads > 1;
 
 	const Index  num_points = base_complex_.num_vertices();
 	const Index  max_dim    = base_complex_.dimension();
@@ -646,9 +761,13 @@ auto ChromaticMultifiltrationBase::slice_along_ray(
 		sliced.set_vertex_colour(vert, colours_[vert]);
 	}
 
+	std::optional<oneapi::tbb::task_arena> arena;
+
 	// Bottom-up dimension sweep: every simplex uses the maximum birth time of
 	// its codimension-1 facets as a tight lower bound (and exact birth time
-	// above `facet_dim`), skipping any simplex with an unborn facet.
+	// above `facet_dim`), skipping any simplex with an unborn facet. Within each
+	// dimension, birth times are computed independently into `cur_dim_births`
+	// (optionally in parallel) and inserted serially in ascending ID order.
 	constexpr double    nan_val = std::numeric_limits<double>::quiet_NaN();
 	std::vector<double> prev_dim_births(num_points, 0.0);
 
@@ -656,7 +775,7 @@ auto ChromaticMultifiltrationBase::slice_along_ray(
 		const Index         num_simplices = base_complex_.size_in_dimension(dim);
 		std::vector<double> cur_dim_births(num_simplices, nan_val);
 
-		for (Index id = 0; id < num_simplices; ++id) {
+		const auto eval_simplex = [&](const Index id) -> void {
 			double max_facet_birth = 0.0;
 			if (dim >= 2 || dim > facet_dim) {
 				bool has_missing_facet = false;
@@ -669,21 +788,53 @@ auto ChromaticMultifiltrationBase::slice_along_ray(
 					}
 				});
 				if (has_missing_facet) {
-					continue;
+					return;
 				}
 			}
 
-			const auto            verts = verts_of(dim, id);
 			std::optional<double> birth_time;
 			if (dim > facet_dim) {
 				birth_time = max_facet_birth;
 			} else {
-				birth_time =
-					ray_birth(dim, id, verts, direction, t_bound, max_facet_birth, t_max, tol);
+				birth_time = ray_birth(
+					dim,
+					id,
+					verts_of(dim, id),
+					direction,
+					t_bound,
+					max_facet_birth,
+					t_max,
+					tol
+				);
 			}
 			if (birth_time.has_value()) {
-				sliced.add_simplex_sorted_unchecked(verts, *birth_time);
 				cur_dim_births[id] = *birth_time;
+			}
+		};
+
+		if (use_parallel && dim <= facet_dim && num_simplices >= PARALLEL_RAY_THRESHOLD) {
+			if (!arena.has_value()) {
+				arena.emplace(make_task_arena(eff_threads));
+			}
+			arena->execute([&]() -> void {
+				oneapi::tbb::parallel_for(
+					oneapi::tbb::blocked_range<Index>(0, num_simplices, PARALLEL_RAY_GRAIN_SIZE),
+					[&](const oneapi::tbb::blocked_range<Index>& range) -> void {
+						for (Index id = range.begin(); id != range.end(); ++id) {
+							eval_simplex(id);
+						}
+					}
+				);
+			});
+		} else {
+			for (Index id = 0; id < num_simplices; ++id) {
+				eval_simplex(id);
+			}
+		}
+
+		for (Index id = 0; id < num_simplices; ++id) {
+			if (!std::isnan(cur_dim_births[id])) {
+				sliced.add_simplex_sorted_unchecked(verts_of(dim, id), cur_dim_births[id]);
 			}
 		}
 		prev_dim_births = std::move(cur_dim_births);
@@ -1212,29 +1363,116 @@ auto ChromaticMultifiltrationBase::helly_grid_corners(
 }
 
 auto ChromaticMultifiltrationBase::to_multicritical_grid_indices(
-	const std::vector<Eigen::VectorXd>& axes
+	const std::vector<Eigen::VectorXd>& axes,
+	const std::optional<int>            max_num_threads
 ) const -> std::vector<std::vector<std::vector<GridTuple>>> {
 	validate_grid(axes);
-	const Index max_dim   = base_complex_.dimension();
-	const Index facet_dim = facet_determined_above_dim();
+	const std::optional<int> eff_threads = resolve_max_num_threads(max_num_threads);
+	const Index              max_dim     = base_complex_.dimension();
+	const Index              facet_dim   = facet_determined_above_dim();
 
 	std::vector<std::vector<std::vector<GridTuple>>> corners_by_dim(
 		static_cast<size_t>(max_dim) + 1
 	);
-
-	// Sweep bottom-up across dimensions so simplices above `facet_dim` can
-	// compute their upper sets by intersecting their already-computed facet
-	// upper sets with zero geometric solver calls.
 	for (Index dim = 0; dim <= max_dim; ++dim) {
+		corners_by_dim[static_cast<size_t>(dim)].resize(base_complex_.size_in_dimension(dim));
+	}
+
+	// Dimension 0 (vertices) is O(1) per point and always fast serially.
+	{
+		const Index num_verts = base_complex_.size_in_dimension(0);
+		auto&       vert_out  = corners_by_dim[0];
+		for (Index id = 0; id < num_verts; ++id) {
+			vert_out[id] = grid_corners_simplex(0, id, verts_of(0, id), axes);
+		}
+	}
+
+	const Index total_higher_simplices = base_complex_.size() > base_complex_.num_vertices()
+	                                         ? (base_complex_.size() - base_complex_.num_vertices())
+	                                         : 0;
+	const bool  use_parallel           = (!eff_threads.has_value() || *eff_threads > 1) &&
+	                                     total_higher_simplices >= PARALLEL_GRID_SIMPLEX_THRESHOLD;
+
+	const Index indep_max_dim = std::min(max_dim, facet_dim);
+
+	if (!use_parallel) {
+		// Sequential path: sweep dimensions 1..max_dim bottom-up.
+		for (Index dim = 1; dim <= max_dim; ++dim) {
+			const Index num_simplices = base_complex_.size_in_dimension(dim);
+			auto&       cur_corners   = corners_by_dim[static_cast<size_t>(dim)];
+			for (Index id = 0; id < num_simplices; ++id) {
+				if (dim > facet_dim) {
+					cur_corners[id] = helly_grid_corners(dim, id, corners_by_dim[dim - 1], axes);
+				} else {
+					cur_corners[id] = grid_corners_simplex(dim, id, verts_of(dim, id), axes);
+				}
+			}
+		}
+		return corners_by_dim;
+	}
+
+	oneapi::tbb::task_arena arena = make_task_arena(eff_threads);
+
+	// Phase 1: Dimensions 1 .. min(max_dim, facet_dim) are mutually independent
+	// (each simplex solves its own geometric grid sweep into its pre-allocated
+	// slot `corners_by_dim[dim][id]`). Launch all independent dimensions
+	// concurrently in a task_group so workers stay saturated even when one
+	// dimension has sparse expensive simplices (e.g., 3D 3-colour Alpha triangles).
+	if (indep_max_dim >= 1) {
+		arena.execute([&]() -> void {
+			oneapi::tbb::task_group dim_group;
+			for (Index dim = 1; dim <= indep_max_dim; ++dim) {
+				const Index num_simplices = base_complex_.size_in_dimension(dim);
+				if (num_simplices == 0) {
+					continue;
+				}
+				dim_group.run([this, dim, num_simplices, &corners_by_dim, &axes]() -> void {
+					auto& cur_corners = corners_by_dim[static_cast<size_t>(dim)];
+					oneapi::tbb::parallel_for(
+						oneapi::tbb::blocked_range<Index>(
+							0,
+							num_simplices,
+							PARALLEL_GRID_GRAIN_SIZE
+						),
+						[this, dim, &cur_corners, &axes](
+							const oneapi::tbb::blocked_range<Index>& range
+						) -> void {
+							for (Index id = range.begin(); id != range.end(); ++id) {
+								cur_corners[id] =
+									grid_corners_simplex(dim, id, verts_of(dim, id), axes);
+							}
+						}
+					);
+				});
+			}
+			dim_group.wait();
+		});
+	}
+
+	// Phase 2: Dimensions above `facet_dim` (Helly / flag cutoff) depend on
+	// codimension-1 facets, so sweep bottom-up by dimension and parallelize
+	// across simplices within each large dimension.
+	for (Index dim = facet_dim + 1; dim <= max_dim; ++dim) {
 		const Index num_simplices = base_complex_.size_in_dimension(dim);
 		auto&       cur_corners   = corners_by_dim[static_cast<size_t>(dim)];
-		cur_corners.resize(num_simplices);
+		const auto& prev_corners  = corners_by_dim[static_cast<size_t>(dim - 1)];
 
-		for (Index id = 0; id < num_simplices; ++id) {
-			if (dim > facet_dim) {
-				cur_corners[id] = helly_grid_corners(dim, id, corners_by_dim[dim - 1], axes);
-			} else {
-				cur_corners[id] = grid_corners_simplex(dim, id, verts_of(dim, id), axes);
+		if (num_simplices >= PARALLEL_HELLY_THRESHOLD) {
+			arena.execute([&]() -> void {
+				oneapi::tbb::parallel_for(
+					oneapi::tbb::blocked_range<Index>(0, num_simplices, PARALLEL_HELLY_GRAIN_SIZE),
+					[this, dim, &cur_corners, &prev_corners, &axes](
+						const oneapi::tbb::blocked_range<Index>& range
+					) -> void {
+						for (Index id = range.begin(); id != range.end(); ++id) {
+							cur_corners[id] = helly_grid_corners(dim, id, prev_corners, axes);
+						}
+					}
+				);
+			});
+		} else {
+			for (Index id = 0; id < num_simplices; ++id) {
+				cur_corners[id] = helly_grid_corners(dim, id, prev_corners, axes);
 			}
 		}
 	}

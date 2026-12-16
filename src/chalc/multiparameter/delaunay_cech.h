@@ -104,8 +104,12 @@ auto delcech_three_equal_ball_dist_nd(
 class DelCechEngine final : public ChromaticMultifiltrationBase {
   public:
 	// Construct the multiparameter Delaunay--Čech engine on the full 1-parameter
-	// chromatic Delaunay--Čech filtration `delaunay_cech_parallel<DOUBLE>`.
-	DelCechEngine(Eigen::MatrixXd points, std::vector<Colour> colours);
+	// chromatic Delaunay--Čech filtration.
+	DelCechEngine(
+		Eigen::MatrixXd     points,
+		std::vector<Colour> colours,
+		std::optional<int>  max_num_threads = std::nullopt
+	);
 
   protected:
 	// Interior membership test checking whether {D(x_v, r_{mu(v)}) : v in verts}

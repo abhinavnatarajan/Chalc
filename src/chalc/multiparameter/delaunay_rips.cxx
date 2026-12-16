@@ -5,8 +5,17 @@
 
 namespace chalc::multiparameter {
 
-DelRipsEngine::DelRipsEngine(Eigen::MatrixXd points, std::vector<Colour> colours) :
-	ChromaticMultifiltrationBase(std::move(points), std::move(colours), BaseComplexKind::Delaunay) {
+DelRipsEngine::DelRipsEngine(
+	Eigen::MatrixXd          points,
+	std::vector<Colour>      colours,
+	const std::optional<int> max_num_threads
+) :
+	ChromaticMultifiltrationBase(
+		std::move(points),
+		std::move(colours),
+		BaseComplexKind::Delaunay,
+		max_num_threads
+	) {
 	if (dimension() >= 1) {
 		const Index num_edges = base_complex_.size_in_dimension(1);
 		edge_lengths_.resize(num_edges);

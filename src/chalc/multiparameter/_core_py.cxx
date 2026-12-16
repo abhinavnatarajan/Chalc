@@ -120,27 +120,29 @@ template <typename EngineT>
 [[nodiscard]]
 auto make_engine_from_py(
 	const Eigen::MatrixXd&                          points,
-	const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr
+	const Eigen::Ref<const Eigen::VectorX<Colour>>& colours_arr,
+	const std::optional<int>                        max_num_threads
 ) -> std::unique_ptr<EngineT> {
 	std::vector<Colour>    colours(colours_arr.begin(), colours_arr.end());
 	py::gil_scoped_release release;
-	return std::make_unique<EngineT>(points, std::move(colours));
+	return std::make_unique<EngineT>(points, std::move(colours), max_num_threads);
 }
 
-// Execute `engine.to_multicritical_grid_indices(axes)` with the GIL released
-// and pack the resulting Pareto-minimal corners into a Python dict mapping
-// sorted simplex vertex tuples to lists of grid index or coordinate tuples in
-// canonical lexicographic order per dimension.
+// Execute `engine.to_multicritical_grid_indices(axes, max_num_threads)` with
+// the GIL released and pack the resulting Pareto-minimal corners into a Python
+// dict mapping sorted simplex vertex tuples to lists of grid index or
+// coordinate tuples in canonical lexicographic order per dimension.
 [[nodiscard]]
 auto engine_to_multicritical_grid_py(
 	const ChromaticMultifiltrationBase& engine,
 	const std::vector<Eigen::VectorXd>& axes,
-	const bool                          as_indices
+	const bool                          as_indices,
+	const std::optional<int>            max_num_threads
 ) -> py::dict {
 	std::vector<std::vector<std::vector<GridTuple>>> corners_by_dim;
 	{
 		py::gil_scoped_release release;
-		corners_by_dim = engine.to_multicritical_grid_indices(axes);
+		corners_by_dim = engine.to_multicritical_grid_indices(axes, max_num_threads);
 	}
 
 	py::dict    result;
@@ -587,6 +589,7 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		)
 		.def_property_readonly("num_parameters", &ChromaticMultifiltrationBase::num_parameters)
 		.def_property_readonly("dimension", &ChromaticMultifiltrationBase::dimension)
+		.def_property_readonly("max_num_threads", &ChromaticMultifiltrationBase::max_num_threads)
 		.def("simplices_by_dim", &engine_simplices_by_dim_py)
 		.def(
 			"is_born",
@@ -603,10 +606,13 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		.def(
 			"filtration_at",
 			[](const ChromaticMultifiltrationBase& self,
-			   const Eigen::VectorXd&              radii) -> chalc::Filtration {
-				return self.filtration_at(radii);
+			   const Eigen::VectorXd&              radii,
+			   const std::optional<int>            max_num_threads) -> chalc::Filtration {
+				return self.filtration_at(radii, max_num_threads);
 			},
 			py::arg("radii"),
+			py::kw_only(),
+			py::arg("max_num_threads") = std::nullopt,
 			py::call_guard<py::gil_scoped_release>()
 		)
 		.def(
@@ -614,13 +620,15 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			[](const ChromaticMultifiltrationBase& self,
 			   const Eigen::VectorXd&              direction,
 			   const std::optional<double>         t_max,
-			   const double                        tol) -> chalc::Filtration {
-				return self.slice_along_ray(direction, t_max, tol);
+			   const double                        tol,
+			   const std::optional<int>            max_num_threads) -> chalc::Filtration {
+				return self.slice_along_ray(direction, t_max, tol, max_num_threads);
 			},
 			py::arg("direction"),
 			py::kw_only(),
-			py::arg("t_max") = std::nullopt,
-			py::arg("tol")   = chalc::multiparameter::DEFAULT_RAY_BISECT_TOL,
+			py::arg("t_max")           = std::nullopt,
+			py::arg("tol")             = chalc::multiparameter::DEFAULT_RAY_BISECT_TOL,
+			py::arg("max_num_threads") = std::nullopt,
 			py::call_guard<py::gil_scoped_release>()
 		)
 		.def(
@@ -628,7 +636,8 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			&engine_to_multicritical_grid_py,
 			py::arg("axes"),
 			py::kw_only(),
-			py::arg("as_indices") = false
+			py::arg("as_indices")      = false,
+			py::arg("max_num_threads") = std::nullopt
 		)
 		.def(
 			"pick_drop_colour",
@@ -735,13 +744,31 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 		);
 
 	py::class_<DelRipsEngine, ChromaticMultifiltrationBase>(m, "DelRipsEngine")
-		.def(py::init(&make_engine_from_py<DelRipsEngine>), py::arg("points"), py::arg("colours"));
+		.def(
+			py::init(&make_engine_from_py<DelRipsEngine>),
+			py::arg("points"),
+			py::arg("colours"),
+			py::kw_only(),
+			py::arg("max_num_threads") = std::nullopt
+		);
 
 	py::class_<DelCechEngine, ChromaticMultifiltrationBase>(m, "DelCechEngine")
-		.def(py::init(&make_engine_from_py<DelCechEngine>), py::arg("points"), py::arg("colours"));
+		.def(
+			py::init(&make_engine_from_py<DelCechEngine>),
+			py::arg("points"),
+			py::arg("colours"),
+			py::kw_only(),
+			py::arg("max_num_threads") = std::nullopt
+		);
 
 	py::class_<AlphaEngine, ChromaticMultifiltrationBase>(m, "AlphaEngine")
-		.def(py::init(&make_engine_from_py<AlphaEngine>), py::arg("points"), py::arg("colours"))
+		.def(
+			py::init(&make_engine_from_py<AlphaEngine>),
+			py::arg("points"),
+			py::arg("colours"),
+			py::kw_only(),
+			py::arg("max_num_threads") = std::nullopt
+		)
 		.def(
 			"poly_aff_dim",
 			[](const AlphaEngine& self, const py::sequence& simplex) -> int {

@@ -145,6 +145,11 @@ class MultiparameterChromaticFiltration:
 		return self._base_complex.dimension
 
 	@property
+	def max_num_threads(self) -> int | None:
+		"""Default thread limit configured at construction, or ``None`` for automatic."""
+		return self._engine.max_num_threads
+
+	@property
 	def base_complex(self) -> Filtration:
 		r"""Underlying chromatic Delaunay triangulation :math:`\mathcal{A}_{\infty}(X, \mu)`."""
 		return self._base_complex
@@ -197,7 +202,12 @@ class MultiparameterChromaticFiltration:
 		"""
 		return self._engine.is_born(simplex, self._validate_radii(radii))
 
-	def filtration_at(self, radii: Sequence[float] | np.ndarray) -> Filtration:
+	def filtration_at(
+		self,
+		radii: Sequence[float] | np.ndarray,
+		*,
+		max_num_threads: int | None = None,
+	) -> Filtration:
 		"""Return the simplicial complex at non-negative parameter ``radii`` as a ``Filtration``.
 
 		Vertex colours on the returned ``Filtration`` are set to canonicalised parameter
@@ -208,15 +218,23 @@ class MultiparameterChromaticFiltration:
 
 		Args:
 			radii: Non-negative parameter vector of length :attr:`num_parameters`.
+			max_num_threads: Maximum number of worker threads to use for this query.
+				If ``None``, inherits :attr:`max_num_threads` from construction
+				(which defaults to automatic hardware concurrency). Pass ``1`` for
+				sequential execution.
 
 		Returns:
 			A :class:`chalc.filtration.Filtration` containing all simplices born at
 			``radii``.
 
 		Raises:
-			ValueError: If ``radii`` has wrong length or contains any negative entry.
+			ValueError: If ``radii`` has wrong length, contains any negative entry, or
+				``max_num_threads <= 0``.
 		"""
-		return self._engine.filtration_at(self._validate_radii(radii))
+		return self._engine.filtration_at(
+			self._validate_radii(radii),
+			max_num_threads=max_num_threads,
+		)
 
 	def slice_along_ray(
 		self,
@@ -224,6 +242,7 @@ class MultiparameterChromaticFiltration:
 		*,
 		t_max: float | None = None,
 		tol: float = 1e-10,
+		max_num_threads: int | None = None,
 	) -> Filtration:
 		r"""Compute the 1-parameter slice :math:`t \mapsto K_{t \mathbf{q}}` along ``direction``.
 
@@ -237,6 +256,9 @@ class MultiparameterChromaticFiltration:
 			t_max: Optional non-negative cutoff for birth times. If ``None``, all
 				simplices that eventually enter along ``direction`` are included.
 			tol: Binary-search tolerance for non-closed-form simplex birth times.
+			max_num_threads: Maximum number of worker threads to use for this query.
+				If ``None``, inherits :attr:`max_num_threads` from construction. Pass
+				``1`` for sequential execution.
 
 		Returns:
 			A 1-parameter :class:`chalc.filtration.Filtration` recording the birth time
@@ -244,15 +266,21 @@ class MultiparameterChromaticFiltration:
 
 		Raises:
 			ValueError: If ``direction`` has wrong length, has any negative entry, is the
-				zero vector, or ``t_max < 0``.
+				zero vector, ``t_max < 0``, or ``max_num_threads <= 0``.
 		"""
-		return self._engine.slice_along_ray(self._validate_radii(direction), t_max=t_max, tol=tol)
+		return self._engine.slice_along_ray(
+			self._validate_radii(direction),
+			t_max=t_max,
+			tol=tol,
+			max_num_threads=max_num_threads,
+		)
 
 	def to_multicritical_grid(
 		self,
 		grid: Sequence[Sequence[float] | np.ndarray],
 		*,
 		as_indices: bool = False,
+		max_num_threads: int | None = None,
 	) -> dict[SimplexTuple, list[tuple[float, ...]] | list[tuple[int, ...]]]:
 		"""Discretize the multifiltration onto a finite grid as Pareto-minimal critical grades.
 
@@ -261,22 +289,30 @@ class MultiparameterChromaticFiltration:
 				arrays, ordered by canonical colour index (matching :attr:`colour_values`).
 			as_indices: If ``True``, return integer grid index tuples instead of floating-point
 				coordinate tuples.
+			max_num_threads: Maximum number of worker threads to use for this query.
+				If ``None``, inherits :attr:`max_num_threads` from construction. Pass
+				``1`` for sequential execution.
 
 		Returns:
 			Dictionary mapping each simplex (sorted vertex tuple) born somewhere on
 			``grid`` to its list of incomparable Pareto-minimal critical birth points.
 
 		Raises:
-			ValueError: If ``grid`` has wrong length or any axis is empty or not strictly
-				increasing.
+			ValueError: If ``grid`` has wrong length, any axis is empty or not strictly
+				increasing, or ``max_num_threads <= 0``.
 		"""
-		return self._engine.to_multicritical_grid(self._validate_grid(grid), as_indices=as_indices)
+		return self._engine.to_multicritical_grid(
+			self._validate_grid(grid),
+			as_indices=as_indices,
+			max_num_threads=max_num_threads,
+		)
 
 	def to_multipers(
 		self,
 		grid: Sequence[Sequence[float] | np.ndarray],
 		*,
 		squeeze: bool = False,
+		max_num_threads: int | None = None,
 	) -> Any:
 		"""Export the grid-discretized multifiltration to a ``multipers.SimplexTreeMulti``.
 
@@ -288,6 +324,9 @@ class MultiparameterChromaticFiltration:
 				arrays.
 			squeeze: If ``True``, squeeze filtration values to integer grid coordinates
 				via ``SimplexTreeMulti.grid_squeeze``.
+			max_num_threads: Maximum number of worker threads to use during grid
+				discretization. If ``None``, inherits :attr:`max_num_threads` from
+				construction.
 
 		Returns:
 			A ``kcritical=True`` ``multipers.SimplexTreeMulti`` instance ready for
@@ -295,7 +334,7 @@ class MultiparameterChromaticFiltration:
 
 		Raises:
 			ImportError: If ``multipers`` is not installed.
-			ValueError: If ``grid`` is invalid.
+			ValueError: If ``grid`` is invalid or ``max_num_threads <= 0``.
 		"""
 		try:
 			import multipers as mp  # noqa: PLC0415  # pyrefly: ignore [missing-import]
@@ -307,7 +346,11 @@ class MultiparameterChromaticFiltration:
 			raise ImportError(msg) from err
 
 		axes = [np.asarray(axis, dtype=np.float64) for axis in grid]
-		critical = self.to_multicritical_grid(axes, as_indices=False)
+		critical = self.to_multicritical_grid(
+			axes,
+			as_indices=False,
+			max_num_threads=max_num_threads,
+		)
 		simplex_tree = mp.SimplexTreeMulti(num_parameters=self._num_parameters, kcritical=True)
 		for verts, births in critical.items():
 			if births:
@@ -322,23 +365,32 @@ class MultiparameterChromaticFiltration:
 		grid: Sequence[Sequence[float] | np.ndarray],
 		*,
 		axis_labels: tuple[str, str] = ("r_0", "r_1"),
+		max_num_threads: int | None = None,
 	) -> str:
 		"""Format a 2-parameter grid discretization as a RIVET ``bifiltration`` text file.
 
 		Args:
 			grid: Pair of strictly increasing 1D coordinate arrays.
 			axis_labels: Two axis names written into the RIVET header lines.
+			max_num_threads: Maximum number of worker threads to use during grid
+				discretization. If ``None``, inherits :attr:`max_num_threads` from
+				construction.
 
 		Returns:
 			UTF-8 text string formatted in the RIVET ``bifiltration`` file format.
 
 		Raises:
-			ValueError: If :attr:`num_parameters` is not equal to 2 or ``grid`` is invalid.
+			ValueError: If :attr:`num_parameters` is not equal to 2, ``grid`` is invalid,
+				or ``max_num_threads <= 0``.
 		"""
 		if self._num_parameters != 2:  # ruff: ignore[PLR2004]
 			msg = "RIVET bifiltration export requires exactly 2 parameters (colours)."
 			raise ValueError(msg)
-		critical = self.to_multicritical_grid(grid, as_indices=False)
+		critical = self.to_multicritical_grid(
+			grid,
+			as_indices=False,
+			max_num_threads=max_num_threads,
+		)
 		lines = ["bifiltration", axis_labels[0], axis_labels[1]]
 		for verts, births in critical.items():
 			if not births:

@@ -796,3 +796,107 @@ def test_diagonal_birth_pruning_truncated_and_asymmetric_3p_grids() -> None:
 	alpha_3c = MultiparameterChromaticAlpha(pts3c, cols3c)
 	for axes in grids_3p:
 		_assert_grid_matches_is_born(alpha_3c, axes)
+
+
+def _filtration_as_dict(filt: object) -> dict[tuple[int, ...], float]:
+	"""Extract a deterministic {sorted_verts: filtration_value} mapping from a Filtration."""
+	return {tuple(sorted(s.vertices)): float(s.filtration_value) for s in filt}
+
+
+def test_parallel_matches_sequential_2d_and_3d() -> None:
+	"""Verify parallel TBB execution produces identical results to sequential execution."""
+	rng = np.random.default_rng(123)
+	cases = [
+		(
+			rng.uniform(-1.0, 1.0, size=(2, 60)),
+			rng.integers(0, 3, size=60),
+			[np.linspace(0.0, 0.5, 6)] * 3,
+			[0.25, 0.3, 0.2],
+			[1.0, 1.5, 0.7],
+		),
+		(
+			rng.uniform(-1.0, 1.0, size=(3, 45)),
+			rng.integers(0, 2, size=45),
+			[np.linspace(0.0, 0.6, 8)] * 2,
+			[0.35, 0.4],
+			[1.0, 0.8],
+		),
+		(
+			rng.uniform(-1.0, 1.0, size=(3, 32)),
+			rng.integers(0, 3, size=32),
+			[np.linspace(0.0, 0.6, 5)] * 3,
+			[0.35, 0.4, 0.3],
+			[1.0, 1.2, 0.9],
+		),
+	]
+
+	for pts, cols, axes, radii, ray_dir in cases:
+		for cls in (
+			MultiparameterChromaticAlpha,
+			MultiparameterChromaticDelCech,
+			MultiparameterChromaticDelRips,
+		):
+			mf_seq = cls(pts, cols, max_num_threads=1)
+			mf_par = cls(pts, cols, max_num_threads=4)
+			mf_auto = cls(pts, cols)
+
+			assert mf_seq.max_num_threads == 1
+			assert mf_par.max_num_threads == 4
+			assert mf_auto.max_num_threads is None
+
+			grid_seq = mf_seq.to_multicritical_grid(axes, as_indices=True)
+			grid_par = mf_par.to_multicritical_grid(axes, as_indices=True)
+			grid_auto = mf_auto.to_multicritical_grid(axes, as_indices=True)
+			grid_override_par = mf_seq.to_multicritical_grid(
+				axes, as_indices=True, max_num_threads=4
+			)
+			grid_override_seq = mf_par.to_multicritical_grid(
+				axes, as_indices=True, max_num_threads=1
+			)
+			assert grid_par == grid_seq
+			assert grid_auto == grid_seq
+			assert grid_override_par == grid_seq
+			assert grid_override_seq == grid_seq
+
+			filt_seq = _filtration_as_dict(mf_seq.filtration_at(radii))
+			filt_par = _filtration_as_dict(mf_par.filtration_at(radii))
+			filt_override = _filtration_as_dict(mf_seq.filtration_at(radii, max_num_threads=4))
+			assert filt_par == filt_seq
+			assert filt_override == filt_seq
+
+			ray_seq = _filtration_as_dict(mf_seq.slice_along_ray(ray_dir))
+			ray_par = _filtration_as_dict(mf_par.slice_along_ray(ray_dir))
+			ray_override = _filtration_as_dict(mf_seq.slice_along_ray(ray_dir, max_num_threads=4))
+			assert ray_par.keys() == ray_seq.keys()
+			assert ray_override.keys() == ray_seq.keys()
+			for verts, val in ray_seq.items():
+				assert ray_par[verts] == pytest.approx(val, abs=1e-12)
+				assert ray_override[verts] == pytest.approx(val, abs=1e-12)
+
+
+def test_max_num_threads_validation() -> None:
+	"""Verify non-positive max_num_threads raises ValueError across __init__ and queries."""
+	rng = np.random.default_rng(7)
+	pts = rng.uniform(-1.0, 1.0, size=(2, 8))
+	cols = [0, 0, 0, 0, 1, 1, 1, 1]
+	axes = [np.linspace(0.0, 1.0, 4), np.linspace(0.0, 1.0, 4)]
+
+	for cls in (
+		MultiparameterChromaticAlpha,
+		MultiparameterChromaticDelCech,
+		MultiparameterChromaticDelRips,
+	):
+		for bad in (0, -1, -4):
+			with pytest.raises(ValueError, match="max_num_threads"):
+				cls(pts, cols, max_num_threads=bad)
+
+		mf = cls(pts, cols, max_num_threads=2)
+		for bad in (0, -1):
+			with pytest.raises(ValueError, match="max_num_threads"):
+				mf.filtration_at([0.5, 0.5], max_num_threads=bad)
+			with pytest.raises(ValueError, match="max_num_threads"):
+				mf.slice_along_ray([1.0, 1.0], max_num_threads=bad)
+			with pytest.raises(ValueError, match="max_num_threads"):
+				mf.to_multicritical_grid(axes, max_num_threads=bad)
+			with pytest.raises(ValueError, match="max_num_threads"):
+				mf.to_rivet_bifiltration(axes, max_num_threads=bad)

@@ -67,11 +67,15 @@ class ChromaticMultifiltrationBase {
 	// Construct the base multifiltration engine from a (d x n) point cloud and
 	// contiguous canonical colour labels in [0, MAX_NUM_COLOURS - 1], building
 	// `base_complex_` according to `complex_kind` after moving `points` and
-	// `colours` into member storage.
+	// `colours` into member storage. `max_num_threads` bounds concurrency for
+	// both base-complex construction and subsequent query methods (std::nullopt
+	// lets TBB choose; 1 forces sequential execution; <= 0 throws
+	// std::invalid_argument).
 	ChromaticMultifiltrationBase(
 		Eigen::MatrixXd     points,
 		std::vector<Colour> colours,
-		BaseComplexKind     complex_kind = BaseComplexKind::Delaunay
+		BaseComplexKind     complex_kind    = BaseComplexKind::Delaunay,
+		std::optional<int>  max_num_threads = std::nullopt
 	);
 
 	virtual ~ChromaticMultifiltrationBase() = default;
@@ -104,6 +108,13 @@ class ChromaticMultifiltrationBase {
 	[[nodiscard]]
 	auto dimension() const noexcept -> Index {
 		return base_complex_.dimension();
+	}
+
+	// Return the default thread cap configured at construction (std::nullopt
+	// means automatic hardware concurrency).
+	[[nodiscard]]
+	auto max_num_threads() const noexcept -> std::optional<int> {
+		return default_max_num_threads_;
 	}
 
 	// Return a mutable reference to the underlying chromatic Delaunay Filtration.
@@ -163,30 +174,41 @@ class ChromaticMultifiltrationBase {
 
 	// Materialize the simplicial subcomplex born at non-negative parameter
 	// vector `radii` as a `Filtration` (all present simplices receive value 0.0).
+	// If `max_num_threads` is provided, it overrides the constructor default for
+	// this call (1 forces sequential execution; <= 0 throws std::invalid_argument).
 	// Throws std::invalid_argument if `radii` has wrong length or any negative entry.
 	[[nodiscard]]
-	auto filtration_at(const Eigen::Ref<const Eigen::VectorXd>& radii) const -> Filtration;
+	auto filtration_at(
+		const Eigen::Ref<const Eigen::VectorXd>& radii,
+		std::optional<int>                       max_num_threads = std::nullopt
+	) const -> Filtration;
 
 	// Compute the 1-parameter slice t -> K_{t * direction} along a non-negative,
 	// non-zero ray `direction` as a `Filtration` whose simplex values are exact
 	// (or bisected within `tol`) ray birth parameters t >= 0. If `t_max` is
-	// provided, simplices not born by `t_max` are omitted.
+	// provided, simplices not born by `t_max` are omitted. If `max_num_threads`
+	// is provided, it overrides the constructor default for this call.
 	// Throws std::invalid_argument if `direction` has wrong length, contains any
-	// negative entry, is identically zero, or if `t_max < 0`.
+	// negative entry, is identically zero, `t_max < 0`, or `max_num_threads <= 0`.
 	[[nodiscard]]
 	auto slice_along_ray(
 		const Eigen::Ref<const Eigen::VectorXd>& direction,
-		std::optional<double>                    t_max = std::nullopt,
-		double                                   tol   = DEFAULT_RAY_BISECT_TOL
+		std::optional<double>                    t_max           = std::nullopt,
+		double                                   tol             = DEFAULT_RAY_BISECT_TOL,
+		std::optional<int>                       max_num_threads = std::nullopt
 	) const -> Filtration;
 
 	// Discretize the multifiltration onto a finite s-dimensional grid specified
 	// by strictly increasing 1D arrays `axes[0..s-1]`. Returns the lexicographically
 	// sorted Pareto-minimal grid index corners for every simplex, indexed by
-	// `result[dim][dense_id]`. Throws std::invalid_argument on invalid `axes`.
+	// `result[dim][dense_id]`. If `max_num_threads` is provided, it overrides the
+	// constructor default for this call (1 forces sequential execution).
+	// Throws std::invalid_argument on invalid `axes` or `max_num_threads <= 0`.
 	[[nodiscard]]
-	auto to_multicritical_grid_indices(const std::vector<Eigen::VectorXd>& axes) const
-		-> std::vector<std::vector<std::vector<GridTuple>>>;
+	auto to_multicritical_grid_indices(
+		const std::vector<Eigen::VectorXd>& axes,
+		std::optional<int>                  max_num_threads = std::nullopt
+	) const -> std::vector<std::vector<std::vector<GridTuple>>>;
 
 	// Resolve `simplex` in `base_complex_` and return the colour axis that
 	// `pick_drop_colour` selects for dimension-drop grid discretization on
@@ -645,6 +667,13 @@ class ChromaticMultifiltrationBase {
 		const std::vector<Eigen::VectorXd>&        axes
 	) const -> std::vector<GridTuple>;
 
+	// Resolve the effective thread limit for a query call: if `override_threads`
+	// is provided, validate that it is positive and return it; otherwise return
+	// `default_max_num_threads_`.
+	[[nodiscard]]
+	auto resolve_max_num_threads(std::optional<int> override_threads) const -> std::optional<int>;
+
+	std::optional<int>      default_max_num_threads_;
 	mutable std::once_flag  min_dist_sq_once_;
 	mutable Eigen::MatrixXd min_dist_sq_to_colour_;
 };
