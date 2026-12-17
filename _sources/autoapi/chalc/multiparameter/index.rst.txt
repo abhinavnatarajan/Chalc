@@ -52,11 +52,12 @@ chalc.multiparameter
       of the filtration along a given ray :math:`t \mapsto t\mathbf{q}`.
    2. **Grid discretization for multiparameter persistence:**
       :meth:`~MultiparameterChromaticFiltration.to_multicritical_grid` extracts the exact
-      Pareto-minimal critical birth corners of each simplex on a finite coordinate grid, while
+      Pareto-minimal critical birth corners of each simplex on a finite coordinate grid as a
+      compact CSR :class:`MulticriticalGrid`, while
       :meth:`MultiparameterChromaticFiltration.to_multipers` and
       :meth:`MultiparameterChromaticFiltration.to_rivet_bifiltration` export the filtration
       into a format suitable for use in the `multipers <https://davidlapous.github.io/multipers/>`_
-      (``kcritical=True`` ``SimplexTreeMulti``)
+      (``kcritical=True`` ``Slicer``)
       and `RIVET <https://rivet.readthedocs.io/en/latest/about.html>`_ packages respectively.
 
 
@@ -78,6 +79,7 @@ Classes
 
 .. autoapisummary::
 
+   chalc.multiparameter.MulticriticalGrid
    chalc.multiparameter.MultiparameterChromaticAlpha
    chalc.multiparameter.MultiparameterChromaticDelCech
    chalc.multiparameter.MultiparameterChromaticDelRips
@@ -86,6 +88,107 @@ Classes
 
 Package Contents
 ----------------
+
+.. py:class:: MulticriticalGrid
+
+   Compressed Sparse Row (CSR) representation of a grid-discretized multifiltration.
+
+   Born simplices are ordered canonically by ascending dimension and lexicographically by
+   sorted vertex tuple within each dimension. All vertex sequences and Pareto-minimal
+   critical birth corners are stored in flat contiguous NumPy arrays to avoid per-simplex
+   and per-corner Python object overhead.
+
+   .. attribute:: vertices
+
+      1D ``uint32`` array of length ``V`` concatenating the sorted vertex
+      indices of all ``M`` born simplices.
+
+   .. attribute:: simplex_offsets
+
+      1D ``int64`` CSR offset array of length ``M + 1`` such that
+      simplex ``i`` has vertices ``vertices[simplex_offsets[i]:simplex_offsets[i + 1]]``.
+
+   .. attribute:: corners
+
+      2D array of shape ``(K, s)`` (``float64`` coordinates, or ``int32`` grid
+      indices when ``as_indices=True``) concatenating all Pareto-minimal critical
+      birth grades across the ``M`` born simplices.
+
+   .. attribute:: corner_offsets
+
+      1D ``int64`` CSR offset array of length ``M + 1`` such that
+      simplex ``i`` has critical corners
+      ``corners[corner_offsets[i]:corner_offsets[i + 1]]``.
+
+   .. attribute:: dim_offsets
+
+      1D ``int64`` array of length ``max_dim + 2`` such that born
+      ``d``-simplices occupy simplex indices ``[dim_offsets[d], dim_offsets[d + 1])``.
+
+
+   .. py:method:: __eq__(other: object) -> bool
+
+      Compare two ``MulticriticalGrid`` instances for exact array equality.
+
+
+
+   .. py:method:: __len__() -> int
+
+      Return the total number of born simplices ``M``.
+
+
+
+   .. py:method:: corners_of(index: int) -> numpy.ndarray[tuple[int, int], numpy.dtype[numpy.float64] | numpy.dtype[numpy.int32]]
+
+      Return a zero-copy 2D ``(k_i, s)`` view of critical corners for simplex ``index``.
+
+
+
+   .. py:property:: max_dimension
+      :type: int
+
+
+      Maximum simplex dimension represented in :attr:`dim_offsets`.
+
+
+   .. py:property:: num_corners
+      :type: int
+
+
+      Total number of Pareto-minimal critical birth corners ``K``.
+
+
+   .. py:property:: num_parameters
+      :type: int
+
+
+      Number of filtration parameters ``s``.
+
+
+   .. py:property:: num_simplices
+      :type: int
+
+
+      Total number of born simplices ``M``.
+
+
+   .. py:method:: simplex(index: int) -> numpy.ndarray[tuple[int], numpy.dtype[numpy.uint32]]
+
+      Return a zero-copy 1D view of the sorted vertex indices for simplex ``index``.
+
+
+
+   .. py:method:: simplices_in_dimension(dim: int) -> numpy.ndarray[tuple[int, int], numpy.dtype[numpy.uint32]]
+
+      Return a zero-copy 2D ``(M_d, dim + 1)`` view of all born ``dim``-simplices.
+
+
+
+   .. py:method:: to_dict() -> dict[SimplexTuple, list[tuple[float, ...]] | list[tuple[int, ...]]]
+
+      Materialize the CSR grid as a Python ``dict`` mapping vertex tuples to corner lists.
+
+
 
 .. py:class:: MultiparameterChromaticAlpha(points: numpy.typing.ArrayLike, colours: collections.abc.Sequence[int] | numpy.ndarray, *, max_num_threads: int | None = None)
 
@@ -300,20 +403,22 @@ Package Contents
 
 
 
-   .. py:method:: to_multicritical_grid(grid: collections.abc.Sequence[collections.abc.Sequence[float] | numpy.ndarray], *, as_indices: bool = False, max_num_threads: int | None = None) -> dict[SimplexTuple, list[tuple[float, ...]] | list[tuple[int, ...]]]
+   .. py:method:: to_multicritical_grid(grid: collections.abc.Sequence[collections.abc.Sequence[float] | numpy.ndarray], *, as_indices: bool = False, max_num_threads: int | None = None) -> MulticriticalGrid
 
-      Discretize the multifiltration onto a finite grid as Pareto-minimal critical grades.
+      Discretize the multifiltration onto a finite grid in CSR format.
 
       :param grid: Sequence of :attr:`num_parameters` strictly increasing 1D coordinate
                    arrays, ordered by canonical colour index (matching :attr:`colour_values`).
-      :param as_indices: If ``True``, return integer grid index tuples instead of floating-point
-                         coordinate tuples.
+      :param as_indices: If ``True``, store ``int32`` grid indices in
+                         :attr:`MulticriticalGrid.corners` instead of ``float64`` coordinates.
       :param max_num_threads: Maximum number of worker threads to use for this query.
                               If ``None``, inherits :attr:`max_num_threads` from construction. Pass
                               ``1`` for sequential execution.
 
-      :returns: Dictionary mapping each simplex (sorted vertex tuple) born somewhere on
-                ``grid`` to its list of incomparable Pareto-minimal critical birth points.
+      :returns: A :class:`MulticriticalGrid` holding flat Compressed Sparse Row (CSR) NumPy
+                arrays for all born simplices and their incomparable Pareto-minimal critical
+                birth grades. Call :meth:`MulticriticalGrid.to_dict` if a Python dictionary
+                mapping vertex tuples to corner lists is needed.
 
       :raises ValueError: If ``grid`` has wrong length, any axis is empty or not strictly
           increasing, or ``max_num_threads <= 0``.
@@ -322,7 +427,11 @@ Package Contents
 
    .. py:method:: to_multipers(grid: collections.abc.Sequence[collections.abc.Sequence[float] | numpy.ndarray], *, squeeze: bool = False, max_num_threads: int | None = None) -> Any
 
-      Export the grid-discretized multifiltration to a ``multipers.SimplexTreeMulti``.
+      Stream the grid-discretized multifiltration directly into a ``multipers.Slicer``.
+
+      Bypasses ``SimplexTreeMulti`` and Python dict materialization completely by
+      packing boundary columns and Pareto-minimal critical grades in CSR format in C++
+      and constructing a ``kcritical=True`` ``multipers.Slicer`` directly.
 
       Requires the optional ``multipers`` package (prebuilt wheels are available on
       Python <= 3.13).
@@ -330,13 +439,14 @@ Package Contents
       :param grid: Sequence of :attr:`num_parameters` strictly increasing 1D coordinate
                    arrays.
       :param squeeze: If ``True``, squeeze filtration values to integer grid coordinates
-                      via ``SimplexTreeMulti.grid_squeeze``.
+                      via ``slicer.grid_squeeze(axes)``.
       :param max_num_threads: Maximum number of worker threads to use during grid
                               discretization. If ``None``, inherits :attr:`max_num_threads` from
                               construction.
 
-      :returns: A ``kcritical=True`` ``multipers.SimplexTreeMulti`` instance ready for
-                ``mp.Slicer``, ``mp.signed_measure``, and ``mp.module_approximation``.
+      :returns: A ``kcritical=True`` ``multipers.Slicer`` instance ready for
+                ``mp.signed_measure``, ``mp.module_approximation``, and
+                ``slicer.persistence_on_line``.
 
       :raises ImportError: If ``multipers`` is not installed.
       :raises ValueError: If ``grid`` is invalid or ``max_num_threads <= 0``.

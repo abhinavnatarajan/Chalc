@@ -6,7 +6,7 @@
 <link rel="index" title="Index" href="../../../../genindex.html"><link rel="search" title="Search" href="../../../../search.html"><link rel="next" title="chalc.multiparameter.delaunay_cech" href="../delaunay_cech/index.html"><link rel="prev" title="chalc.multiparameter.alpha" href="../alpha/index.html">
 
     <!-- Generated with Sphinx 8.2.3 and Furo 2025.12.19 -->
-        <title>chalc.multiparameter.base - chalc 17.0.0 documentation</title>
+        <title>chalc.multiparameter.base - chalc 18.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../../_static/graphviz.css?v=4ae1632d" />
@@ -164,7 +164,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../../index.html"><div class="brand">chalc 17.0.0 documentation</div></a>
+      <a href="../../../../index.html"><div class="brand">chalc 18.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -185,7 +185,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../../index.html">
   
-  <span class="sidebar-brand-text">chalc 17.0.0 documentation</span>
+  <span class="sidebar-brand-text">chalc 18.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -278,7 +278,10 @@
 <div class="table-wrapper autosummary longtable docutils container">
 <table class="autosummary longtable docutils align-default">
 <tbody>
-<tr class="row-odd"><td><p><a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration" title="chalc.multiparameter.base.MultiparameterChromaticFiltration"><code class="xref py py-obj docutils literal notranslate"><span class="pre">MultiparameterChromaticFiltration</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid" title="chalc.multiparameter.base.MulticriticalGrid"><code class="xref py py-obj docutils literal notranslate"><span class="pre">MulticriticalGrid</span></code></a></p></td>
+<td><p>Compressed Sparse Row (CSR) representation of a grid-discretized multifiltration.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration" title="chalc.multiparameter.base.MultiparameterChromaticFiltration"><code class="xref py py-obj docutils literal notranslate"><span class="pre">MultiparameterChromaticFiltration</span></code></a></p></td>
 <td><p>Base class for multiparameter chromatic filtrations on <code class="docutils literal notranslate"><span class="pre">Del(X,</span> <span class="pre">mu)</span></code>.</p></td>
 </tr>
 </tbody>
@@ -287,6 +290,113 @@
 </section>
 <section id="module-contents">
 <h2>Module Contents<a class="headerlink" href="#module-contents" title="Link to this heading">¶</a></h2>
+<dl class="py class">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid">
+<em class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">MulticriticalGrid</span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid" title="Link to this definition">¶</a></dt>
+<dd><p>Compressed Sparse Row (CSR) representation of a grid-discretized multifiltration.</p>
+<p>Born simplices are ordered canonically by ascending dimension and lexicographically by
+sorted vertex tuple within each dimension. All vertex sequences and Pareto-minimal
+critical birth corners are stored in flat contiguous NumPy arrays to avoid per-simplex
+and per-corner Python object overhead.</p>
+<dl class="py attribute">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.vertices">
+<span class="sig-name descname"><span class="pre">vertices</span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.vertices" title="Link to this definition">¶</a></dt>
+<dd><p>1D <code class="docutils literal notranslate"><span class="pre">uint32</span></code> array of length <code class="docutils literal notranslate"><span class="pre">V</span></code> concatenating the sorted vertex
+indices of all <code class="docutils literal notranslate"><span class="pre">M</span></code> born simplices.</p>
+</dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.simplex_offsets">
+<span class="sig-name descname"><span class="pre">simplex_offsets</span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.simplex_offsets" title="Link to this definition">¶</a></dt>
+<dd><p>1D <code class="docutils literal notranslate"><span class="pre">int64</span></code> CSR offset array of length <code class="docutils literal notranslate"><span class="pre">M</span> <span class="pre">+</span> <span class="pre">1</span></code> such that
+simplex <code class="docutils literal notranslate"><span class="pre">i</span></code> has vertices <code class="docutils literal notranslate"><span class="pre">vertices[simplex_offsets[i]:simplex_offsets[i</span> <span class="pre">+</span> <span class="pre">1]]</span></code>.</p>
+</dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.corners">
+<span class="sig-name descname"><span class="pre">corners</span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.corners" title="Link to this definition">¶</a></dt>
+<dd><p>2D array of shape <code class="docutils literal notranslate"><span class="pre">(K,</span> <span class="pre">s)</span></code> (<code class="docutils literal notranslate"><span class="pre">float64</span></code> coordinates, or <code class="docutils literal notranslate"><span class="pre">int32</span></code> grid
+indices when <code class="docutils literal notranslate"><span class="pre">as_indices=True</span></code>) concatenating all Pareto-minimal critical
+birth grades across the <code class="docutils literal notranslate"><span class="pre">M</span></code> born simplices.</p>
+</dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.corner_offsets">
+<span class="sig-name descname"><span class="pre">corner_offsets</span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.corner_offsets" title="Link to this definition">¶</a></dt>
+<dd><p>1D <code class="docutils literal notranslate"><span class="pre">int64</span></code> CSR offset array of length <code class="docutils literal notranslate"><span class="pre">M</span> <span class="pre">+</span> <span class="pre">1</span></code> such that
+simplex <code class="docutils literal notranslate"><span class="pre">i</span></code> has critical corners
+<code class="docutils literal notranslate"><span class="pre">corners[corner_offsets[i]:corner_offsets[i</span> <span class="pre">+</span> <span class="pre">1]]</span></code>.</p>
+</dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.dim_offsets">
+<span class="sig-name descname"><span class="pre">dim_offsets</span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.dim_offsets" title="Link to this definition">¶</a></dt>
+<dd><p>1D <code class="docutils literal notranslate"><span class="pre">int64</span></code> array of length <code class="docutils literal notranslate"><span class="pre">max_dim</span> <span class="pre">+</span> <span class="pre">2</span></code> such that born
+<code class="docutils literal notranslate"><span class="pre">d</span></code>-simplices occupy simplex indices <code class="docutils literal notranslate"><span class="pre">[dim_offsets[d],</span> <span class="pre">dim_offsets[d</span> <span class="pre">+</span> <span class="pre">1])</span></code>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.__eq__">
+<span class="sig-name descname"><span class="pre">__eq__</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">other</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><span class="pre">object</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.__eq__" title="Link to this definition">¶</a></dt>
+<dd><p>Compare two <code class="docutils literal notranslate"><span class="pre">MulticriticalGrid</span></code> instances for exact array equality.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.__len__">
+<span class="sig-name descname"><span class="pre">__len__</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.__len__" title="Link to this definition">¶</a></dt>
+<dd><p>Return the total number of born simplices <code class="docutils literal notranslate"><span class="pre">M</span></code>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.corners_of">
+<span class="sig-name descname"><span class="pre">corners_of</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">index</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><span class="pre">numpy.ndarray</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.dtype.html#numpy.dtype" title="(in NumPy v2.5)"><span class="pre">numpy.dtype</span></a><span class="p"><span class="pre">[</span></span><span class="pre">numpy.float64</span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.dtype.html#numpy.dtype" title="(in NumPy v2.5)"><span class="pre">numpy.dtype</span></a><span class="p"><span class="pre">[</span></span><span class="pre">numpy.int32</span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.corners_of" title="Link to this definition">¶</a></dt>
+<dd><p>Return a zero-copy 2D <code class="docutils literal notranslate"><span class="pre">(k_i,</span> <span class="pre">s)</span></code> view of critical corners for simplex <code class="docutils literal notranslate"><span class="pre">index</span></code>.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.max_dimension">
+<em class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">max_dimension</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></em><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.max_dimension" title="Link to this definition">¶</a></dt>
+<dd><p>Maximum simplex dimension represented in <a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.dim_offsets" title="chalc.multiparameter.base.MulticriticalGrid.dim_offsets"><code class="xref py py-attr docutils literal notranslate"><span class="pre">dim_offsets</span></code></a>.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.num_corners">
+<em class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">num_corners</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></em><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.num_corners" title="Link to this definition">¶</a></dt>
+<dd><p>Total number of Pareto-minimal critical birth corners <code class="docutils literal notranslate"><span class="pre">K</span></code>.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.num_parameters">
+<em class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">num_parameters</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></em><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.num_parameters" title="Link to this definition">¶</a></dt>
+<dd><p>Number of filtration parameters <code class="docutils literal notranslate"><span class="pre">s</span></code>.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.num_simplices">
+<em class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">num_simplices</span></span><em class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></em><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.num_simplices" title="Link to this definition">¶</a></dt>
+<dd><p>Total number of born simplices <code class="docutils literal notranslate"><span class="pre">M</span></code>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.simplex">
+<span class="sig-name descname"><span class="pre">simplex</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">index</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><span class="pre">numpy.ndarray</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.dtype.html#numpy.dtype" title="(in NumPy v2.5)"><span class="pre">numpy.dtype</span></a><span class="p"><span class="pre">[</span></span><span class="pre">numpy.uint32</span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.simplex" title="Link to this definition">¶</a></dt>
+<dd><p>Return a zero-copy 1D view of the sorted vertex indices for simplex <code class="docutils literal notranslate"><span class="pre">index</span></code>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.simplices_in_dimension">
+<span class="sig-name descname"><span class="pre">simplices_in_dimension</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">dim</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><span class="pre">numpy.ndarray</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.dtype.html#numpy.dtype" title="(in NumPy v2.5)"><span class="pre">numpy.dtype</span></a><span class="p"><span class="pre">[</span></span><span class="pre">numpy.uint32</span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.simplices_in_dimension" title="Link to this definition">¶</a></dt>
+<dd><p>Return a zero-copy 2D <code class="docutils literal notranslate"><span class="pre">(M_d,</span> <span class="pre">dim</span> <span class="pre">+</span> <span class="pre">1)</span></code> view of all born <code class="docutils literal notranslate"><span class="pre">dim</span></code>-simplices.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="chalc.multiparameter.base.MulticriticalGrid.to_dict">
+<span class="sig-name descname"><span class="pre">to_dict</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><span class="pre">dict</span></a><span class="p"><span class="pre">[</span></span><span class="pre">SimplexTuple</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#chalc.multiparameter.base.MulticriticalGrid.to_dict" title="Link to this definition">¶</a></dt>
+<dd><p>Materialize the CSR grid as a Python <code class="docutils literal notranslate"><span class="pre">dict</span></code> mapping vertex tuples to corner lists.</p>
+</dd></dl>
+
+</dd></dl>
+
 <dl class="py class">
 <dt class="sig sig-object py" id="chalc.multiparameter.base.MultiparameterChromaticFiltration">
 <em class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">MultiparameterChromaticFiltration</span></span><span class="sig-paren">(</span>
@@ -461,23 +571,25 @@ zero vector, <code class="docutils literal notranslate"><span class="pre">t_max<
 <dd><em class="sig-param"><span class="n"><span class="pre">max_num_threads</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
-<span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><span class="pre">dict</span></a><span class="p"><span class="pre">[</span></span><span class="pre">SimplexTuple</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="headerlink" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.to_multicritical_grid" title="Link to this definition">¶</a></dt>
-<dd><p>Discretize the multifiltration onto a finite grid as Pareto-minimal critical grades.</p>
+<span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid" title="chalc.multiparameter.base.MulticriticalGrid"><span class="pre">MulticriticalGrid</span></a></span></span><a class="headerlink" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.to_multicritical_grid" title="Link to this definition">¶</a></dt>
+<dd><p>Discretize the multifiltration onto a finite grid in CSR format.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>grid</strong> – Sequence of <a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.num_parameters" title="chalc.multiparameter.base.MultiparameterChromaticFiltration.num_parameters"><code class="xref py py-attr docutils literal notranslate"><span class="pre">num_parameters</span></code></a> strictly increasing 1D coordinate
 arrays, ordered by canonical colour index (matching <a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.colour_values" title="chalc.multiparameter.base.MultiparameterChromaticFiltration.colour_values"><code class="xref py py-attr docutils literal notranslate"><span class="pre">colour_values</span></code></a>).</p></li>
-<li><p><strong>as_indices</strong> – If <code class="docutils literal notranslate"><span class="pre">True</span></code>, return integer grid index tuples instead of floating-point
-coordinate tuples.</p></li>
+<li><p><strong>as_indices</strong> – If <code class="docutils literal notranslate"><span class="pre">True</span></code>, store <code class="docutils literal notranslate"><span class="pre">int32</span></code> grid indices in
+<a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.corners" title="chalc.multiparameter.base.MulticriticalGrid.corners"><code class="xref py py-attr docutils literal notranslate"><span class="pre">MulticriticalGrid.corners</span></code></a> instead of <code class="docutils literal notranslate"><span class="pre">float64</span></code> coordinates.</p></li>
 <li><p><strong>max_num_threads</strong> – Maximum number of worker threads to use for this query.
 If <code class="docutils literal notranslate"><span class="pre">None</span></code>, inherits <a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.max_num_threads" title="chalc.multiparameter.base.MultiparameterChromaticFiltration.max_num_threads"><code class="xref py py-attr docutils literal notranslate"><span class="pre">max_num_threads</span></code></a> from construction. Pass
 <code class="docutils literal notranslate"><span class="pre">1</span></code> for sequential execution.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Dictionary mapping each simplex (sorted vertex tuple) born somewhere on
-<code class="docutils literal notranslate"><span class="pre">grid</span></code> to its list of incomparable Pareto-minimal critical birth points.</p>
+<dd class="field-even"><p>A <a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid" title="chalc.multiparameter.base.MulticriticalGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">MulticriticalGrid</span></code></a> holding flat Compressed Sparse Row (CSR) NumPy
+arrays for all born simplices and their incomparable Pareto-minimal critical
+birth grades. Call <a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.to_dict" title="chalc.multiparameter.base.MulticriticalGrid.to_dict"><code class="xref py py-meth docutils literal notranslate"><span class="pre">MulticriticalGrid.to_dict()</span></code></a> if a Python dictionary
+mapping vertex tuples to corner lists is needed.</p>
 </dd>
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">grid</span></code> has wrong length, any axis is empty or not strictly
@@ -498,7 +610,10 @@ increasing, or <code class="docutils literal notranslate"><span class="pre">max_
 </dl>
 
 <span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Any</span></span></span><a class="headerlink" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.to_multipers" title="Link to this definition">¶</a></dt>
-<dd><p>Export the grid-discretized multifiltration to a <code class="docutils literal notranslate"><span class="pre">multipers.SimplexTreeMulti</span></code>.</p>
+<dd><p>Stream the grid-discretized multifiltration directly into a <code class="docutils literal notranslate"><span class="pre">multipers.Slicer</span></code>.</p>
+<p>Bypasses <code class="docutils literal notranslate"><span class="pre">SimplexTreeMulti</span></code> and Python dict materialization completely by
+packing boundary columns and Pareto-minimal critical grades in CSR format in C++
+and constructing a <code class="docutils literal notranslate"><span class="pre">kcritical=True</span></code> <code class="docutils literal notranslate"><span class="pre">multipers.Slicer</span></code> directly.</p>
 <p>Requires the optional <code class="docutils literal notranslate"><span class="pre">multipers</span></code> package (prebuilt wheels are available on
 Python &lt;= 3.13).</p>
 <dl class="field-list simple">
@@ -507,15 +622,16 @@ Python &lt;= 3.13).</p>
 <li><p><strong>grid</strong> – Sequence of <a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.num_parameters" title="chalc.multiparameter.base.MultiparameterChromaticFiltration.num_parameters"><code class="xref py py-attr docutils literal notranslate"><span class="pre">num_parameters</span></code></a> strictly increasing 1D coordinate
 arrays.</p></li>
 <li><p><strong>squeeze</strong> – If <code class="docutils literal notranslate"><span class="pre">True</span></code>, squeeze filtration values to integer grid coordinates
-via <code class="docutils literal notranslate"><span class="pre">SimplexTreeMulti.grid_squeeze</span></code>.</p></li>
+via <code class="docutils literal notranslate"><span class="pre">slicer.grid_squeeze(axes)</span></code>.</p></li>
 <li><p><strong>max_num_threads</strong> – Maximum number of worker threads to use during grid
 discretization. If <code class="docutils literal notranslate"><span class="pre">None</span></code>, inherits <a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.max_num_threads" title="chalc.multiparameter.base.MultiparameterChromaticFiltration.max_num_threads"><code class="xref py py-attr docutils literal notranslate"><span class="pre">max_num_threads</span></code></a> from
 construction.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>A <code class="docutils literal notranslate"><span class="pre">kcritical=True</span></code> <code class="docutils literal notranslate"><span class="pre">multipers.SimplexTreeMulti</span></code> instance ready for
-<code class="docutils literal notranslate"><span class="pre">mp.Slicer</span></code>, <code class="docutils literal notranslate"><span class="pre">mp.signed_measure</span></code>, and <code class="docutils literal notranslate"><span class="pre">mp.module_approximation</span></code>.</p>
+<dd class="field-even"><p>A <code class="docutils literal notranslate"><span class="pre">kcritical=True</span></code> <code class="docutils literal notranslate"><span class="pre">multipers.Slicer</span></code> instance ready for
+<code class="docutils literal notranslate"><span class="pre">mp.signed_measure</span></code>, <code class="docutils literal notranslate"><span class="pre">mp.module_approximation</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">slicer.persistence_on_line</span></code>.</p>
 </dd>
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -622,6 +738,24 @@ or <code class="docutils literal notranslate"><span class="pre">max_num_threads<
 <li><a class="reference internal" href="#">chalc.multiparameter.base</a><ul>
 <li><a class="reference internal" href="#classes">Classes</a></li>
 <li><a class="reference internal" href="#module-contents">Module Contents</a><ul>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid"><code class="docutils literal notranslate"><span class="pre">MulticriticalGrid</span></code></a><ul>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.vertices"><code class="docutils literal notranslate"><span class="pre">vertices</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.simplex_offsets"><code class="docutils literal notranslate"><span class="pre">simplex_offsets</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.corners"><code class="docutils literal notranslate"><span class="pre">corners</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.corner_offsets"><code class="docutils literal notranslate"><span class="pre">corner_offsets</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.dim_offsets"><code class="docutils literal notranslate"><span class="pre">dim_offsets</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.__eq__"><code class="docutils literal notranslate"><span class="pre">__eq__()</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.__len__"><code class="docutils literal notranslate"><span class="pre">__len__()</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.corners_of"><code class="docutils literal notranslate"><span class="pre">corners_of()</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.max_dimension"><code class="docutils literal notranslate"><span class="pre">max_dimension</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.num_corners"><code class="docutils literal notranslate"><span class="pre">num_corners</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.num_parameters"><code class="docutils literal notranslate"><span class="pre">num_parameters</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.num_simplices"><code class="docutils literal notranslate"><span class="pre">num_simplices</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.simplex"><code class="docutils literal notranslate"><span class="pre">simplex()</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.simplices_in_dimension"><code class="docutils literal notranslate"><span class="pre">simplices_in_dimension()</span></code></a></li>
+<li><a class="reference internal" href="#chalc.multiparameter.base.MulticriticalGrid.to_dict"><code class="docutils literal notranslate"><span class="pre">to_dict()</span></code></a></li>
+</ul>
+</li>
 <li><a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration"><code class="docutils literal notranslate"><span class="pre">MultiparameterChromaticFiltration</span></code></a><ul>
 <li><a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.base_complex"><code class="docutils literal notranslate"><span class="pre">base_complex</span></code></a></li>
 <li><a class="reference internal" href="#chalc.multiparameter.base.MultiparameterChromaticFiltration.colour_values"><code class="docutils literal notranslate"><span class="pre">colour_values</span></code></a></li>
@@ -652,7 +786,7 @@ or <code class="docutils literal notranslate"><span class="pre">max_num_threads<
       
     </aside>
   </div>
-</div><script src="../../../../_static/documentation_options.js?v=ac9a3ef5"></script>
+</div><script src="../../../../_static/documentation_options.js?v=b51c6bd0"></script>
     <script src="../../../../_static/doctools.js?v=9bcbadda"></script>
     <script src="../../../../_static/sphinx_highlight.js?v=dc90522c"></script>
     <script src="../../../../_static/scripts/furo.js?v=46bd48cc"></script>
