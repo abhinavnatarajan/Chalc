@@ -1019,3 +1019,70 @@ def test_multipers_packed_chain_complex() -> None:
 					for sf in sub:
 						counts[int(sf)] = counts.get(int(sf), 0) + 1
 				assert all(c % 2 == 0 for c in counts.values())
+
+
+def test_projection_near_miss_ball_polyhedron_dead_zone() -> None:
+	"""Verify projection never fails in the near-miss tolerance zone around a 3D vertex."""
+	# Construct a 3D polyhedron P = {y : A y <= b} with a unique sharp 3-plane
+	# vertex at the origin (condition number ~20, mirroring the Voronoi geometry
+	# of a 3-colour 3D alpha triangle) and place a ball centered at c = (0, 0, -0.3)
+	# whose exact distance to P is 0.3 at y* = 0.
+	ineq_a = np.array(
+		[
+			[0.0, 0.0, -1.0],
+			[0.95, 0.0, -0.3122498999199199],
+			[-0.95, 0.0, -0.3122498999199199],
+			[0.0, 0.95, -0.3122498999199199],
+			[0.0, -0.95, -0.3122498999199199],
+		],
+		dtype=np.float64,
+	)
+	ineq_a /= np.linalg.norm(ineq_a, axis=1, keepdims=True)
+	ineq_b = np.zeros(ineq_a.shape[0], dtype=np.float64)
+
+	c_near = np.array([0.0, 0.0, -0.3], dtype=np.float64)
+	c_slack = np.array([0.05, -0.05, 0.05], dtype=np.float64)
+	centers = np.column_stack([c_slack, c_near])
+	target = np.array([0.2, 0.15, 0.1], dtype=np.float64)
+	exact_dist_target_to_origin = float(np.linalg.norm(target))
+
+	# Sweep gaps delta = 0.3 - r_near across infeasible, dead-zone, tangential,
+	# and strictly feasible regimes; none may raise RuntimeError.
+	for delta in (1e-4, 1e-6, 5e-7, 1e-7, 5e-8, 2e-8, 1e-8, 5e-9, 1e-9, 5e-10, 1e-10, 0.0, -1e-6):
+		radii = np.array([0.5, 0.3 - delta], dtype=np.float64)
+		dist, witness = _core.project_onto_ball_poly_nd_with_point(
+			target,
+			centers,
+			radii,
+			ineq_a=ineq_a,
+			ineq_b=ineq_b,
+		)
+		if delta >= 1e-7:
+			assert math.isinf(dist)
+			assert witness is None
+		elif delta <= 0.0:
+			assert math.isfinite(dist)
+			assert witness is not None
+			assert dist <= exact_dist_target_to_origin + 1e-6
+		elif witness is not None:
+			assert math.isfinite(dist)
+			assert dist == pytest.approx(exact_dist_target_to_origin, abs=1e-4)
+
+
+def test_alpha_3d_3c_uniform_1000_near_miss_regression() -> None:
+	"""Regression test for the 3D 3-colour uniform (n=1000) near-miss alpha triangle."""
+	seed = 100_000 * 1 + 10_000 * 3 + 1_000 * 3 + 1000
+	rng = np.random.default_rng(seed)
+	points = np.ascontiguousarray(rng.uniform(0.0, 1.0, size=(3, 1000)), dtype=np.float64)
+	colours = np.ascontiguousarray(rng.integers(0, 3, size=1000, dtype=np.uint8))
+	r_max = min(1.0, 2.5 * (1000 ** (-1.0 / 3.0)))
+	axes = [np.linspace(0.0, r_max, 12) for _ in range(3)]
+
+	engine = _core.AlphaEngine(points, colours)
+	# Simplex (724, 833, 984) has dist(x_724, P) - axes[2][6] ~= 5.03e-7.
+	verts = (724, 833, 984)
+	drop_col = engine.pick_drop_colour(verts, axes)
+	assert drop_col is not None
+	corners = engine.grid_corners_drop_axis(verts, drop_col, axes)
+	# Must certify infeasibility at j = 6 (r_2 < dist(x_724, P)) without raising.
+	assert all(corner[2] >= 7 for corner in corners)

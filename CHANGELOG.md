@@ -1,5 +1,28 @@
 # Changelog
 
+## 18.0.1
+
+Changes since 18.0.0.
+
+### Fixed
+
+- **NLopt SLSQP projection near-miss & tangent-intersection stability (`_solver.h`, `_solver.cxx`)**:
+  - Separate Phase-I feasibility certification (`SOLVER_FEAS_TOL = 1e-9`) from
+    post-convergence sanity verification (`SOLVER_TOL = 1e-7`) so `SOLVER_FEAS_TOL`
+    is strictly tighter than the final SLSQP retry's constraint tolerance (`1e-8`),
+    eliminating the $(10^{-8}, 10^{-7}]$ dead zone where Phase-I accepted an empty
+    ball–polyhedron intersection that projection SLSQP could not satisfy
+    (`NLOPT_ROUNDOFF_LIMITED`, `status=-4`).
+  - Check unconverged (`status <= 0`) projection iterates against
+    `std::min(constraint_tol, SOLVER_FEAS_TOL)` before skipping Phase-I so truly
+    infeasible subproblems certify emptiness immediately instead of retrying until
+    failure.
+  - Apply zero-overhead Slater regularization on projection retries (`attempt > 0`
+    only, after Phase-I has certified feasibility within `SOLVER_FEAS_TOL`) by
+    relaxing inequality bounds by `constraint_tol` (`1e-9`, then `1e-8`), preventing
+    Kraft's inner QP subproblem from failing with `NLOPT_FAILURE` (`status=-1`) at
+    degenerate/anti-parallel tangent ball–polyhedron intersections.
+
 ## 18.0.0
 
 Changes since 17.0.0.

@@ -362,9 +362,10 @@ void attach_slsqp_constraints_and_tolerances(
 	const nlopt_mfunc     eq_cb,
 	const double          ftol
 ) {
-	// Constraint tolerance is kept 10x looser than ftol so SLSQP does not abort
-	// with NLOPT_ROUNDOFF_LIMITED while refining 3D quadratic ball boundaries.
-	const double constraint_tol = 10.0 * ftol;
+	// Constraint tolerance is kept looser than `ftol` by
+	// `SOLVER_CONSTRAINT_TOL_FACTOR` so SLSQP does not abort with
+	// NLOPT_ROUNDOFF_LIMITED while refining 3D quadratic ball boundaries.
+	const double constraint_tol = SOLVER_CONSTRAINT_TOL_FACTOR * ftol;
 	if (num_balls > 0) {
 		const std::vector<double> ball_tols(static_cast<size_t>(num_balls), constraint_tol);
 		nlopt_add_inequality_mconstraint(
@@ -495,11 +496,11 @@ auto find_feasible_point_scaled(
 		last_min_s                   = min_slack;
 
 		const Eigen::Map<const Eigen::VectorXd> candidate_y(decision_vars.data(), ambient_dim);
-		if (is_feasible_point(candidate_y, centers, radii, linear, SOLVER_TOL)) {
+		if (is_feasible_point(candidate_y, centers, radii, linear, SOLVER_FEAS_TOL)) {
 			return Eigen::VectorXd(candidate_y);
 		}
-		// SLSQP converged cleanly with a strictly positive minimum slack,
-		// certifying that the intersection is empty.
+		// SLSQP converged cleanly with a strictly positive minimum slack
+		// exceeding `SOLVER_FEAS_TOL`, certifying that the intersection is empty.
 		if (status > 0) {
 			return std::nullopt;
 		}
@@ -516,10 +517,10 @@ auto find_feasible_point_scaled(
 	}
 
 	// If SLSQP hit floating-point roundoff on this globally convex Phase-I
-	// program with a finite, strictly positive minimum slack, emptiness is
-	// still certified.
+	// program with a finite minimum slack exceeding `SOLVER_FEAS_TOL`,
+	// emptiness is still certified.
 	if (last_status == NLOPT_ROUNDOFF_LIMITED && std::isfinite(last_min_s) &&
-	    last_min_s > SOLVER_TOL) {
+	    last_min_s > SOLVER_FEAS_TOL) {
 		return std::nullopt;
 	}
 
@@ -761,6 +762,15 @@ auto project_onto_ball_poly_nd_with_point(
 		warm_start = origin_zero;
 	}
 
+	// Lazily populated only on retries (`attempt > 0`) after exact-constraint
+	// SLSQP fails near a degenerate tangency (where Kraft's inner QP subproblem
+	// can report incompatible linearized inequalities even when Phase-I
+	// certified feasibility within `SOLVER_FEAS_TOL`). Relaxing the inequality
+	// bounds by `constraint_tol` (leaving `eq_b` untouched) restores Slater's
+	// condition so SLSQP converges cleanly to the KKT optimum of the perturbed
+	// feasible set, with zero overhead on the `attempt == 0` fast path.
+	Eigen::VectorXd relaxed_ineq_b;
+
 	const auto          num_vars = static_cast<unsigned>(ambient_dim);
 	std::vector<double> decision_vars(num_vars, 0.0);
 	nlopt_result        last_status = NLOPT_FAILURE;
@@ -770,7 +780,17 @@ auto project_onto_ball_poly_nd_with_point(
 			decision_vars[static_cast<size_t>(coord)] = warm_start[coord];
 		}
 
-		const double ftol = SOLVER_FTOL * std::pow(10.0, static_cast<double>(attempt));
+		const double ftol           = SOLVER_FTOL * std::pow(10.0, static_cast<double>(attempt));
+		const double constraint_tol = SOLVER_CONSTRAINT_TOL_FACTOR * ftol;
+		if (attempt > 0) {
+			if (num_balls > 0) {
+				ball_data.radii_sq = (scaled.radii.array() + constraint_tol).square().matrix();
+			}
+			if (use_ineq) {
+				relaxed_ineq_b = scaled_linear.ineq_b->array() + constraint_tol;
+				ineq_data.rhs  = &relaxed_ineq_b;
+			}
+		}
 
 		NloptHandle opt(NLOPT_LD_SLSQP, num_vars);
 		nlopt_set_min_objective(opt.handle, projection_objective, nullptr);
@@ -793,19 +813,30 @@ auto project_onto_ball_poly_nd_with_point(
 		last_status                = status;
 
 		const Eigen::Map<const Eigen::VectorXd> candidate_u(decision_vars.data(), ambient_dim);
-		const bool                              is_feasible =
-			is_feasible_point(candidate_u, scaled.centers, scaled.radii, scaled_linear, SOLVER_TOL);
-		if (status > 0 && is_feasible) {
+		if (status > 0 && is_feasible_point(
+							  candidate_u,
+							  scaled.centers,
+							  scaled.radii,
+							  scaled_linear,
+							  SOLVER_TOL
+						  )) {
 			Eigen::VectorXd projected_point = target + scaled.scale * candidate_u;
 			return {scaled.scale * candidate_u.norm(), std::move(projected_point)};
 		}
-		if (is_feasible) {
-			// Iterate is feasible but hit a roundoff or evaluation limit; retry
-			// from this feasible point with a relaxed stopping tolerance.
+		// Only skip Phase-I if `candidate_u` already satisfies the original
+		// (unrelaxed) constraints within `std::min(constraint_tol, SOLVER_FEAS_TOL)`;
+		// otherwise invoke Phase-I to either certify emptiness before any
+		// Slater-relaxed retry or supply a certified feasible warm start.
+		const double retry_feas_tol = std::min(constraint_tol, SOLVER_FEAS_TOL);
+		if (is_feasible_point(
+				candidate_u,
+				scaled.centers,
+				scaled.radii,
+				scaled_linear,
+				retry_feas_tol
+			)) {
 			warm_start = candidate_u;
 		} else {
-			// Iterate is infeasible: run Phase-I either to certify that K is
-			// empty or to supply a certified feasible warm start.
 			const auto feasible_start =
 				find_feasible_point_scaled(scaled.centers, scaled.radii, scaled_linear);
 			if (!feasible_start.has_value()) {

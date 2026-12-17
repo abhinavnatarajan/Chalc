@@ -15,17 +15,37 @@ namespace chalc::multiparameter {
 // directly before invoking the nonlinear optimizer).
 inline constexpr double SOLVER_GEOM_TOL = 1e-11;
 
-// Absolute feasibility tolerance in locally shifted, O(1)-rescaled coordinates.
+// Strict feasibility certification tolerance in locally shifted, O(1)-rescaled
+// coordinates used by Phase-I (`find_feasible_point_scaled`) to decide whether
+// the intersection K is non-empty. Chosen strictly tighter than the final
+// SLSQP retry's constraint tolerance (`10 * SOLVER_FTOL * 10^SOLVER_MAX_RETRIES
+// = 1e-8`) by a factor of 10 so that any witness accepted by Phase-I lies
+// strictly inside SLSQP's constraint tolerance on the final retry (even after
+// accounting for the factor of up to ~2 between unsquared distance violation
+// and squared ball constraint violation in O(1)-scaled coordinates).
+inline constexpr double SOLVER_FEAS_TOL = 1e-9;
+
+// Post-convergence feasibility sanity tolerance in locally shifted, O(1)-rescaled
+// coordinates for verifying iterates where NLopt SLSQP already converged
+// (`status > 0`). Kept looser than the final SLSQP constraint tolerance (`1e-8`)
+// because SLSQP enforces squared ball constraints `||u - c||^2 - r^2 <= ctol`
+// whereas `is_feasible_point` checks unsquared Euclidean distance
+// `||u - c|| - r <= tol`, which amplifies small-radius residuals by `1 / (2r)`.
 // Also used as the negated lower bound on the Phase-I slack variable
-// (s >= -SOLVER_TOL) so SLSQP terminates as soon as a strictly interior
-// feasible witness is found instead of spending iterations pushing s deeper
-// below zero.
+// (`s >= -SOLVER_TOL`) so SLSQP terminates promptly once a strictly interior
+// point is found instead of pushing `s` deeper below zero.
 inline constexpr double SOLVER_TOL = 1e-7;
 
-// Initial SLSQP stopping tolerance (ftol_abs and xtol_rel) on attempt 0.
+// Initial SLSQP stopping tolerance (`ftol_abs` and `xtol_rel`) on attempt 0.
 // Relaxed by a factor of 10 on each retry so slightly ill-conditioned quadratic
 // constraints do not trap SLSQP in linesearch roundoff limits.
 inline constexpr double SOLVER_FTOL = 1e-11;
+
+// Ratio between each SLSQP attempt's constraint tolerance and its stopping
+// tolerance (`constraint_tol = SOLVER_CONSTRAINT_TOL_FACTOR * ftol`), giving a
+// small margin for quadratic boundary linearization drift so `feasible_cur`
+// turns true as objective and step size converge.
+inline constexpr double SOLVER_CONSTRAINT_TOL_FACTOR = 10.0;
 
 // Maximum number of warm-started SLSQP retries after an unconverged attempt.
 inline constexpr int SOLVER_MAX_RETRIES = 2;
