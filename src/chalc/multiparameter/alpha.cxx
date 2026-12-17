@@ -772,7 +772,7 @@ auto is_born_plane_poly(
 	}
 
 	const Eigen::Index num_disks = rep_radii.size();
-	Eigen::VectorXd    eff_radii(num_disks);
+	RadiiVec           eff_radii(num_disks);
 	for (Eigen::Index k = 0; k < num_disks; ++k) {
 		const double r_sq     = rep_radii[k] * rep_radii[k];
 		const double perp_sq  = plane.perp_dist_sq[k];
@@ -894,9 +894,11 @@ auto min_radius_plane(
 	if (plane.local_centers.cols() == 0 || plane.perp_dist_sq.size() == 0) {
 		return inf;
 	}
-	const auto       num_other = static_cast<Eigen::Index>(other_positions.size());
-	Eigen::Matrix2Xd other_local(2, num_other);
-	Eigen::VectorXd  eff_radii(num_other);
+	using LocalCenters2D =
+		Eigen::Matrix<double, 2, Eigen::Dynamic, Eigen::ColMajor, 2, MAX_NUM_COLOURS>;
+	const auto     num_other = static_cast<Eigen::Index>(other_positions.size());
+	LocalCenters2D other_local(2, num_other);
+	RadiiVec       eff_radii(num_other);
 	for (Eigen::Index k = 0; k < num_other; ++k) {
 		const Eigen::Index pos      = other_positions[static_cast<size_t>(k)];
 		const double       r_sq     = other_radii[k] * other_radii[k];
@@ -1624,8 +1626,8 @@ auto AlphaEngine::is_born_poly(
 	const AlphaPolyhedron&                   poly,
 	const Eigen::Ref<const Eigen::VectorXd>& radii
 ) const -> bool {
-	const auto      num_reps = static_cast<Eigen::Index>(poly.colour_reps.size());
-	Eigen::VectorXd rep_radii(num_reps);
+	const auto num_reps = static_cast<Eigen::Index>(poly.colour_reps.size());
+	RadiiVec   rep_radii(num_reps);
 	for (Eigen::Index k = 0; k < num_reps; ++k) {
 		rep_radii[k] = radii[poly.colour_reps[static_cast<size_t>(k)].first];
 	}
@@ -1816,7 +1818,7 @@ auto AlphaEngine::min_radius_for_colour(
 	}
 	const std::span<const Eigen::Index> other_positions =
 		std::span<const Eigen::Index>{other_pos_buf}.first(num_other);
-	Eigen::VectorXd other_r(static_cast<Eigen::Index>(num_other));
+	RadiiVec other_r(static_cast<Eigen::Index>(num_other));
 	for (size_t k = 0; k < num_other; ++k) {
 		other_r[static_cast<Eigen::Index>(k)] =
 			other_radii[poly.colour_reps[static_cast<size_t>(other_positions[k])].first];

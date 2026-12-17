@@ -1,5 +1,53 @@
 # Changelog
 
+## 18.0.0
+
+Changes since 17.0.0.
+
+### Breaking API changes
+
+- **`MultiparameterChromaticFiltration.to_multicritical_grid` returns CSR `MulticriticalGrid`**:
+  Replace the returned Python `dict[tuple[int, ...], list[tuple[float, ...]]]`
+  with a frozen `MulticriticalGrid` dataclass storing born simplices and
+  Pareto-minimal critical birth grades in five contiguous Compressed Sparse Row
+  (CSR) NumPy arrays (`vertices` [`uint32`], `simplex_offsets` [`int64`],
+  `corners` [`float64` or `int32`], `corner_offsets` [`int64`], and
+  `dim_offsets` [`int64`]), along with zero-copy helpers `simplex(i)`,
+  `corners_of(i)`, `simplices_in_dimension(d)`, and convenience `.to_dict()`.
+- **`MultiparameterChromaticFiltration.to_multipers` streams directly to `multipers.Slicer`**:
+  Return a `kcritical=True` `multipers.Slicer` directly instead of a
+  `multipers.SimplexTreeMulti`, ready for `mp.signed_measure`,
+  `mp.module_approximation`, and `slicer.persistence_on_line`.
+
+### Added
+
+- Export `MulticriticalGrid` from `chalc.multiparameter` (and
+  `chalc.multiparameter.base`).
+- Expose `ChromaticMultifiltrationBase.to_multipers_packed(axes, *, max_num_threads=None)`
+  in `chalc.multiparameter._core`, packing sorted CSR boundary columns and
+  certified facet-monotonic critical grades directly into NumPy arrays in C++
+  with the GIL released.
+
+### Performance
+
+- **CSR grid export (`to_multicritical_grid`)**: Eliminate per-simplex and
+  per-corner CPython `dict`/`list`/`tuple`/`float` materialization, cutting
+  peak memory by **1.6×–2.7×** and speeding up end-to-end 2D/3D grid
+  discretization by **1.2×–1.75×** on high-corner-count `DelCech` and
+  `DelRips` workloads (e.g., 3D 2c $n = 5{,}000$ `DelRips`: 1.21 s / 913 MiB →
+  758 ms / 367 MiB; 2D 2c $n = 5{,}000$ `DelCech`: 235 ms / 245 MiB →
+  134 ms / 91 MiB).
+- **Direct `multipers.Slicer` streaming (`to_multipers`)**: Bypass
+  `SimplexTreeMulti` and Python loops via `multipers.slicer._from_packed` (with
+  automatic fallback to the public `mp.Slicer(return_type_only=True, kcritical=True)`
+  constructor), certifying facet monotonicity directly in C++ so
+  `multipers`'s `kcritical` `make_filtration_non_decreasing()` is never needed.
+- **Stack-allocated parameter buffers (`RadiiVec` & `LocalCenters2D`)**:
+  Replace per-simplex heap-allocated `Eigen::VectorXd` parameter buffers across
+  `base.cxx` and `alpha.cxx` with fixed-capacity stack-allocated Eigen matrices
+  bounded by `MAX_NUM_COLOURS` (`16`), eliminating per-simplex `malloc`/`free`
+  and allocator contention across TBB worker threads.
+
 ## 17.0.0
 
 Changes since 16.0.0.

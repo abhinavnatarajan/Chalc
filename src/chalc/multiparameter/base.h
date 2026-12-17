@@ -12,6 +12,12 @@
 
 namespace chalc::multiparameter {
 
+// Stack-allocated parameter-radius vector of runtime length <= MAX_NUM_COLOURS.
+// Stores its fixed-capacity buffer inline (avoiding per-simplex heap allocation
+// and allocator contention across TBB workers) while binding zero-copy to
+// `Eigen::Ref<const Eigen::VectorXd>`.
+using RadiiVec = Eigen::Matrix<double, Eigen::Dynamic, 1, Eigen::ColMajor, MAX_NUM_COLOURS, 1>;
+
 // Selects which 1-parameter chromatic filtration populates `base_complex_`
 // during `ChromaticMultifiltrationBase` construction:
 //   - `Delaunay`: unweighted chromatic Delaunay complex Del(X, mu), used by
@@ -593,7 +599,7 @@ class ChromaticMultifiltrationBase {
 		const Eigen::Ref<const Eigen::VectorXd>&   drop_axis,
 		std::span<const Colour>                    other_cols,
 		const std::array<double, MAX_NUM_COLOURS>& other_radii,
-		Eigen::VectorXd&                           radii_buf,
+		RadiiVec&                                  radii_buf,
 		int                                        min_grid_idx,
 		int                                        max_grid_idx
 	) const -> std::optional<int>;

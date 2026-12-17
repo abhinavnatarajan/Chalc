@@ -12,6 +12,7 @@ import pytest
 
 import chalc as ch
 from chalc.multiparameter import (
+	MulticriticalGrid,
 	MultiparameterChromaticAlpha,
 	MultiparameterChromaticDelCech,
 	MultiparameterChromaticDelRips,
@@ -177,7 +178,7 @@ def test_delrips_3d_grids_without_scipy() -> None:
 	dr3 = MultiparameterChromaticDelRips(pts3, cols3)
 	g0 = np.linspace(0.0, 1.3, 7)
 	g1 = np.linspace(0.0, 1.3, 6)
-	crit3 = dr3.to_multicritical_grid([g0, g1], as_indices=True)
+	crit3 = dr3.to_multicritical_grid([g0, g1], as_indices=True).to_dict()
 	for dim_simplices in dr3.simplices_by_dim:
 		for verts in dim_simplices:
 			corners = crit3.get(verts, [])
@@ -191,7 +192,7 @@ def test_delrips_3d_grids_without_scipy() -> None:
 	cols3c = [0, 0, 0, 1, 1, 1, 2, 2, 2]
 	dr3c = MultiparameterChromaticDelRips(pts3c, cols3c)
 	g3c = [np.linspace(0.0, 1.1, 4)] * 3
-	crit3c = dr3c.to_multicritical_grid(g3c, as_indices=True)
+	crit3c = dr3c.to_multicritical_grid(g3c, as_indices=True).to_dict()
 	for dim_simplices in dr3c.simplices_by_dim:
 		for verts in dim_simplices:
 			corners = crit3c.get(verts, [])
@@ -244,7 +245,7 @@ def test_3d_2colour_grid_matches_direct_oracle() -> None:
 		MultiparameterChromaticDelRips,
 	):
 		mf = cls(points, colours)
-		crit = mf.to_multicritical_grid([g0, g1], as_indices=True)
+		crit = mf.to_multicritical_grid([g0, g1], as_indices=True).to_dict()
 		for dim_simplices in mf.simplices_by_dim:
 			for verts in dim_simplices:
 				corners = crit.get(verts, [])
@@ -268,7 +269,7 @@ def test_three_colour_3d_grid_dimension_drop() -> None:
 	):
 		mf = cls(points, colours)
 		assert mf.dimension >= 4
-		crit = mf.to_multicritical_grid(grid, as_indices=True)
+		crit = mf.to_multicritical_grid(grid, as_indices=True).to_dict()
 		for dim_simplices in mf.simplices_by_dim:
 			for verts in dim_simplices:
 				corners = crit.get(verts, [])
@@ -295,7 +296,7 @@ def test_helly_three_colour_2d_grid() -> None:
 	):
 		mf = cls(points, colours)
 		assert mf.dimension >= 3
-		crit = mf.to_multicritical_grid(grid, as_indices=True)
+		crit = mf.to_multicritical_grid(grid, as_indices=True).to_dict()
 		for dim_simplices in mf.simplices_by_dim:
 			for verts in dim_simplices:
 				corners = crit.get(verts, [])
@@ -345,7 +346,7 @@ def test_staircase_reproduces_exact_grid_membership_and_inclusion() -> None:
 	grid = [g0, g1]
 
 	for mf in (alpha_mp, delcech_mp):
-		crit_idx = mf.to_multicritical_grid(grid, as_indices=True)
+		crit_idx = mf.to_multicritical_grid(grid, as_indices=True).to_dict()
 		for dim_simplices in mf.simplices_by_dim:
 			for verts in dim_simplices:
 				corners = crit_idx.get(verts, [])
@@ -360,8 +361,8 @@ def test_staircase_reproduces_exact_grid_membership_and_inclusion() -> None:
 						assert in_upper == mf.is_born(verts, [r0, r1])
 
 	# Verify Alpha_r subseteq DelCech_r across the entire grid.
-	a_idx = alpha_mp.to_multicritical_grid(grid, as_indices=True)
-	dc_idx = delcech_mp.to_multicritical_grid(grid, as_indices=True)
+	a_idx = alpha_mp.to_multicritical_grid(grid, as_indices=True).to_dict()
+	dc_idx = delcech_mp.to_multicritical_grid(grid, as_indices=True).to_dict()
 	for verts, a_corners in a_idx.items():
 		assert verts in dc_idx
 		dc_corners = dc_idx[verts]
@@ -391,27 +392,34 @@ def test_filtration_at_and_rivet_export() -> None:
 
 @pytest.mark.skipif(not HAS_MULTIPERS, reason="multipers not installed in this Python environment")
 def test_multipers_homotopy_equivalence_alpha_vs_delcech() -> None:
-	"""Alpha and DelCech multifiltrations share identical multiparameter persistence invariants."""
+	"""Alpha and DelCech Slicers share identical multiparameter persistence invariants."""
 	import multipers as mp  # noqa: PLC0415  # pyrefly: ignore [missing-import]
 
 	points, colours = _sample_2d(seed=42, n=18)
 	grid = [np.linspace(0.0, 0.9, 20), np.linspace(0.0, 0.9, 20)]
 
-	st_a = MultiparameterChromaticAlpha(points, colours).to_multipers(grid)
-	st_dc = MultiparameterChromaticDelCech(points, colours).to_multipers(grid)
+	for squeeze in (False, True):
+		slicer_a = MultiparameterChromaticAlpha(points, colours).to_multipers(grid, squeeze=squeeze)
+		slicer_dc = MultiparameterChromaticDelCech(points, colours).to_multipers(
+			grid, squeeze=squeeze
+		)
+		assert mp.slicer.is_slicer(slicer_a)
+		assert mp.slicer.is_slicer(slicer_dc)
+		assert slicer_a.is_kcritical
+		assert slicer_a.is_squeezed == squeeze
 
-	sm_h_a = mp.signed_measure(mp.Slicer(st_a), degrees=[0, 1], invariant="hilbert", grid=grid)
-	sm_h_dc = mp.signed_measure(mp.Slicer(st_dc), degrees=[0, 1], invariant="hilbert", grid=grid)
-	for deg in (0, 1):
-		surf_a = mp.point_measure.integrate_measure(*sm_h_a[deg], filtration_grid=grid)
-		surf_dc = mp.point_measure.integrate_measure(*sm_h_dc[deg], filtration_grid=grid)
-		np.testing.assert_array_equal(surf_a, surf_dc)
+		sm_h_a = mp.signed_measure(slicer_a, degrees=[0, 1], invariant="hilbert", grid=grid)
+		sm_h_dc = mp.signed_measure(slicer_dc, degrees=[0, 1], invariant="hilbert", grid=grid)
+		for deg in (0, 1):
+			surf_a = mp.point_measure.integrate_measure(*sm_h_a[deg], filtration_grid=grid)
+			surf_dc = mp.point_measure.integrate_measure(*sm_h_dc[deg], filtration_grid=grid)
+			np.testing.assert_array_equal(surf_a, surf_dc)
 
-	sm_r_a = mp.signed_measure(mp.Slicer(st_a), degrees=[0, 1], invariant="rank", grid=grid)
-	sm_r_dc = mp.signed_measure(mp.Slicer(st_dc), degrees=[0, 1], invariant="rank", grid=grid)
-	for deg in (0, 1):
-		np.testing.assert_array_equal(sm_r_a[deg][0], sm_r_dc[deg][0])
-		np.testing.assert_array_equal(sm_r_a[deg][1], sm_r_dc[deg][1])
+		sm_r_a = mp.signed_measure(slicer_a, degrees=[0, 1], invariant="rank", grid=grid)
+		sm_r_dc = mp.signed_measure(slicer_dc, degrees=[0, 1], invariant="rank", grid=grid)
+		for deg in (0, 1):
+			np.testing.assert_array_equal(sm_r_a[deg][0], sm_r_dc[deg][0])
+			np.testing.assert_array_equal(sm_r_a[deg][1], sm_r_dc[deg][1])
 
 
 def test_input_validation_errors() -> None:
@@ -718,20 +726,22 @@ def test_cpp_all_engines_validation_and_thread_safety() -> None:
 
 		ref_idx = mf.to_multicritical_grid(grid, as_indices=True)
 		ref_val = mf.to_multicritical_grid(grid, as_indices=False)
-		assert list(ref_idx.keys()) == list(ref_val.keys())
-		for verts, idx_corners in ref_idx.items():
-			expected_vals = [
-				(float(grid[0][int(i)]), float(grid[1][int(j)])) for i, j in idx_corners
-			]
-			assert ref_val[verts] == expected_vals
+		assert isinstance(ref_idx, MulticriticalGrid)
+		assert isinstance(ref_val, MulticriticalGrid)
+		assert np.array_equal(ref_idx.vertices, ref_val.vertices)
+		assert np.array_equal(ref_idx.simplex_offsets, ref_val.simplex_offsets)
+		assert np.array_equal(ref_idx.corner_offsets, ref_val.corner_offsets)
+		assert np.array_equal(ref_idx.dim_offsets, ref_val.dim_offsets)
+		expected_vals = np.column_stack(
+			[grid[0][ref_idx.corners[:, 0]], grid[1][ref_idx.corners[:, 1]]]
+		)
+		np.testing.assert_array_equal(ref_val.corners, expected_vals)
 
 		# Concurrent queries on a shared C++ engine (exercises lazy polyhedron & boundary caches).
 		def _worker(
 			task_id: int,
 			engine_mf: MultiparameterChromaticFiltration = mf,
-			expected_idx: dict[tuple[int, ...], list[tuple[float, ...]] | list[tuple[int, ...]]] = (
-				ref_idx
-			),
+			expected_idx: MulticriticalGrid = ref_idx,
 		) -> bool:
 			if task_id % 3 == 0:
 				return engine_mf.to_multicritical_grid(grid, as_indices=True) == expected_idx
@@ -749,7 +759,7 @@ def _assert_grid_matches_is_born(
 	mf: MultiparameterChromaticFiltration,
 	axes: list[np.ndarray],
 ) -> None:
-	crit = mf.to_multicritical_grid(axes, as_indices=True)
+	crit = mf.to_multicritical_grid(axes, as_indices=True).to_dict()
 	for dim_simplices in mf.simplices_by_dim:
 		for verts in dim_simplices:
 			corners = crit.get(verts, [])
@@ -777,7 +787,7 @@ def test_diagonal_birth_pruning_truncated_and_asymmetric_2p_grids() -> None:
 		mf = cls(pts3, cols3)
 		for g0, g1 in grids_2p:
 			_assert_grid_matches_is_born(mf, [g0, g1])
-			crit = mf.to_multicritical_grid([g0, g1], as_indices=True)
+			crit = mf.to_multicritical_grid([g0, g1], as_indices=True).to_dict()
 			# Directly stress narrowed brackets in _grid_corners_pair_generic on bichromatic edges.
 			for verts in mf.simplices_by_dim[1]:
 				if len({cols3[v] for v in verts}) == 2:
@@ -900,3 +910,112 @@ def test_max_num_threads_validation() -> None:
 				mf.to_multicritical_grid(axes, max_num_threads=bad)
 			with pytest.raises(ValueError, match="max_num_threads"):
 				mf.to_rivet_bifiltration(axes, max_num_threads=bad)
+
+
+def test_multicritical_grid_csr_layout() -> None:
+	"""Verify CSR MulticriticalGrid invariants, zero-copy helpers, and empty grids."""
+	rng = np.random.default_rng(77)
+	pts = rng.uniform(-1.0, 1.0, size=(3, 14))
+	cols = rng.integers(0, 3, size=14)
+	axes = [np.linspace(0.0, 1.0, 5)] * 3
+
+	for cls in (
+		MultiparameterChromaticAlpha,
+		MultiparameterChromaticDelCech,
+		MultiparameterChromaticDelRips,
+	):
+		mf = cls(pts, cols)
+		csr_idx = mf.to_multicritical_grid(axes, as_indices=True)
+		csr_val = mf.to_multicritical_grid(axes, as_indices=False)
+
+		assert csr_idx.vertices.dtype == np.uint32
+		assert csr_idx.simplex_offsets.dtype == np.int64
+		assert csr_idx.corner_offsets.dtype == np.int64
+		assert csr_idx.dim_offsets.dtype == np.int64
+		assert csr_idx.corners.dtype == np.int32
+		assert csr_val.corners.dtype == np.float64
+
+		assert len(csr_idx) == csr_idx.num_simplices
+		assert csr_idx.num_parameters == 3
+		assert csr_idx.simplex_offsets[0] == 0
+		assert csr_idx.simplex_offsets[-1] == csr_idx.vertices.shape[0]
+		assert csr_idx.corner_offsets[0] == 0
+		assert csr_idx.corner_offsets[-1] == csr_idx.num_corners
+		assert csr_idx.dim_offsets[0] == 0
+		assert csr_idx.dim_offsets[-1] == csr_idx.num_simplices
+
+		as_dict = csr_idx.to_dict()
+		assert len(as_dict) == csr_idx.num_simplices
+		for dim in range(csr_idx.max_dimension + 1):
+			dim_simplices = csr_idx.simplices_in_dimension(dim)
+			s_lo = int(csr_idx.dim_offsets[dim])
+			s_hi = int(csr_idx.dim_offsets[dim + 1])
+			assert dim_simplices.shape == (s_hi - s_lo, dim + 1)
+			for offset, global_idx in enumerate(range(s_lo, s_hi)):
+				verts_view = csr_idx.simplex(global_idx)
+				np.testing.assert_array_equal(verts_view, dim_simplices[offset])
+				key = tuple(int(v) for v in verts_view)
+				corners_view = csr_idx.corners_of(global_idx)
+				assert [tuple(int(x) for x in row) for row in corners_view] == as_dict[key]
+
+		# Negative indexing and bounds errors.
+		last_idx = csr_idx.num_simplices - 1
+		np.testing.assert_array_equal(csr_idx.simplex(-1), csr_idx.simplex(last_idx))
+		np.testing.assert_array_equal(csr_idx.corners_of(-1), csr_idx.corners_of(last_idx))
+		with pytest.raises(IndexError):
+			csr_idx.simplex(csr_idx.num_simplices)
+		with pytest.raises(IndexError):
+			csr_idx.corners_of(-csr_idx.num_simplices - 1)
+		with pytest.raises(IndexError):
+			csr_idx.simplices_in_dimension(csr_idx.max_dimension + 1)
+
+		# Negative-only grid yields a valid empty CSR structure.
+		empty_csr = mf.to_multicritical_grid([np.array([-2.0, -1.0])] * 3, as_indices=False)
+		assert empty_csr.num_simplices == 0
+		assert empty_csr.num_corners == 0
+		assert empty_csr.corners.shape == (0, 3)
+		assert empty_csr.to_dict() == {}
+
+
+def test_multipers_packed_chain_complex() -> None:
+	"""Verify C++ packed multipers chain complex has sorted boundary columns and d^2 = 0 mod 2."""
+	rng = np.random.default_rng(77)
+	pts = rng.uniform(-1.0, 1.0, size=(3, 14))
+	cols = rng.integers(0, 3, size=14)
+	axes = [np.linspace(0.0, 1.0, 5)] * 3
+
+	for cls in (
+		MultiparameterChromaticAlpha,
+		MultiparameterChromaticDelCech,
+		MultiparameterChromaticDelRips,
+	):
+		mf = cls(pts, cols)
+		csr_val = mf.to_multicritical_grid(axes, as_indices=False)
+		b_indptr, b_flat, gen_dims, g_indptr, g_flat = mf._engine.to_multipers_packed(axes)
+		num_gen = int(gen_dims.shape[0])
+		assert num_gen == csr_val.num_simplices
+		assert b_indptr.dtype == np.int64
+		assert b_flat.dtype == np.int32
+		assert gen_dims.dtype == np.int32
+		assert g_indptr.dtype == np.int64
+		assert g_flat.dtype == np.float64
+		np.testing.assert_array_equal(g_indptr, csr_val.corner_offsets)
+		np.testing.assert_array_equal(g_flat, csr_val.corners)
+
+		for g in range(num_gen):
+			col = b_flat[int(b_indptr[g]) : int(b_indptr[g + 1])]
+			dim = int(gen_dims[g])
+			if dim == 0:
+				assert col.size == 0
+				continue
+			assert col.size == dim + 1
+			assert np.all(col[:-1] < col[1:])
+			assert int(col[-1]) < g
+			assert np.all(gen_dims[col] == dim - 1)
+			if dim >= 2:
+				counts: dict[int, int] = {}
+				for fid in col:
+					sub = b_flat[int(b_indptr[int(fid)]) : int(b_indptr[int(fid) + 1])]
+					for sf in sub:
+						counts[int(sf)] = counts.get(int(sf), 0) + 1
+				assert all(c % 2 == 0 for c in counts.values())

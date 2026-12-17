@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <chalc/multiparameter/_solver.h>
 #include <chalc/multiparameter/alpha.h>
 #include <chalc/multiparameter/base.h>
@@ -5,11 +7,14 @@
 #include <chalc/multiparameter/delaunay_rips.h>
 #include <chalc/multiparameter/grid.h>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <pybind11/eigen.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -50,18 +55,6 @@ auto grid_tuple_to_py_int(const GridTuple& corner) -> py::tuple {
 	py::tuple tuple(corner.size());
 	for (uint8_t pos = 0; pos < corner.size(); ++pos) {
 		tuple[pos] = py::int_(corner[pos]);
-	}
-	return tuple;
-}
-
-// Convert a `GridTuple` of grid indices into a Python tuple of floating-point
-// parameter coordinates by looking up each index on its corresponding axis.
-[[nodiscard]]
-auto grid_tuple_to_py_float(const GridTuple& corner, const std::vector<Eigen::VectorXd>& axes)
-	-> py::tuple {
-	py::tuple tuple(corner.size());
-	for (uint8_t pos = 0; pos < corner.size(); ++pos) {
-		tuple[pos] = py::float_(axes[pos][corner[pos]]);
 	}
 	return tuple;
 }
@@ -128,52 +121,328 @@ auto make_engine_from_py(
 }
 
 // Execute `engine.to_multicritical_grid_indices(axes, max_num_threads)` with
-// the GIL released and pack the resulting Pareto-minimal corners into a Python
-// dict mapping sorted simplex vertex tuples to lists of grid index or
-// coordinate tuples in canonical lexicographic order per dimension.
+// the GIL released and pack the resulting born simplices and Pareto-minimal
+// corners into flat Compressed Sparse Row (CSR) NumPy arrays:
+//   (vertices, simplex_offsets, corners, corner_offsets, dim_offsets)
+// where:
+//   - `vertices`:        uint32 (V,) concatenated sorted vertex indices in
+//                        canonical order (ascending dimension, lexicographic
+//                        within each dimension).
+//   - `simplex_offsets`: int64 (M + 1,) CSR offsets into `vertices`.
+//   - `corners`:         int32 (K, s) if `as_indices` else float64 (K, s).
+//   - `corner_offsets`:  int64 (M + 1,) CSR offsets into `corners`.
+//   - `dim_offsets`:     int64 (max_dim + 2,) simplex index range per dim.
 [[nodiscard]]
 auto engine_to_multicritical_grid_py(
 	const ChromaticMultifiltrationBase& engine,
 	const std::vector<Eigen::VectorXd>& axes,
 	const bool                          as_indices,
 	const std::optional<int>            max_num_threads
-) -> py::dict {
+) -> py::tuple {
 	std::vector<std::vector<std::vector<GridTuple>>> corners_by_dim;
+	const Index                                      max_dim         = engine.dimension();
+	const size_t                                     num_params      = engine.num_parameters();
+	size_t                                           total_simplices = 0;
+	size_t                                           total_verts     = 0;
+	size_t                                           total_corners   = 0;
 	{
 		py::gil_scoped_release release;
 		corners_by_dim = engine.to_multicritical_grid_indices(axes, max_num_threads);
-	}
-
-	py::dict    result;
-	const Index max_dim = engine.dimension();
-	for (Index dim = 0; dim <= max_dim; ++dim) {
-		const auto& dim_corners = corners_by_dim[static_cast<size_t>(dim)];
-		for (const Index id: engine.ordered_ids_in_dim(dim)) {
-			const auto& corners = dim_corners[id];
-			if (corners.empty()) {
-				continue;
-			}
-
-			const auto verts = engine.verts_of(dim, id);
-			py::tuple  simplex_key(verts.size());
-			for (size_t pos = 0; pos < verts.size(); ++pos) {
-				simplex_key[pos] = py::int_(verts[pos]);
-			}
-
-			py::list corner_list(corners.size());
-			if (as_indices) {
-				for (size_t i = 0; i < corners.size(); ++i) {
-					corner_list[i] = grid_tuple_to_py_int(corners[i]);
+		for (Index dim = 0; dim <= max_dim; ++dim) {
+			const auto&  dim_corners = corners_by_dim[static_cast<size_t>(dim)];
+			const size_t width       = static_cast<size_t>(dim) + 1;
+			for (const auto& corners: dim_corners) {
+				if (corners.empty()) {
+					continue;
 				}
-			} else {
-				for (size_t i = 0; i < corners.size(); ++i) {
-					corner_list[i] = grid_tuple_to_py_float(corners[i], axes);
-				}
+				++total_simplices;
+				total_verts   += width;
+				total_corners += corners.size();
 			}
-			result[simplex_key] = std::move(corner_list);
 		}
 	}
-	return result;
+
+	py::array_t<uint32_t> vertices(static_cast<py::ssize_t>(total_verts));
+	py::array_t<int64_t>  simplex_offsets(static_cast<py::ssize_t>(total_simplices + 1));
+	py::array_t<int64_t>  corner_offsets(static_cast<py::ssize_t>(total_simplices + 1));
+	py::array_t<int64_t>  dim_offsets(static_cast<py::ssize_t>(max_dim) + 2);
+
+	const std::span<uint32_t> verts_out{vertices.mutable_data(), total_verts};
+	const std::span<int64_t>  s_off_out{simplex_offsets.mutable_data(), total_simplices + 1};
+	const std::span<int64_t>  c_off_out{corner_offsets.mutable_data(), total_simplices + 1};
+	const std::span<int64_t>  d_off_out{
+		dim_offsets.mutable_data(),
+		static_cast<size_t>(max_dim) + 2,
+	};
+
+	const std::array<py::ssize_t, 2> corners_shape{
+		static_cast<py::ssize_t>(total_corners),
+		static_cast<py::ssize_t>(num_params),
+	};
+
+	py::array corners_arr;
+	if (as_indices) {
+		py::array_t<int32_t>     corners_i32(corners_shape);
+		const std::span<int32_t> c_out{corners_i32.mutable_data(), total_corners * num_params};
+		{
+			py::gil_scoped_release release;
+			size_t                 s_idx = 0;
+			size_t                 v_pos = 0;
+			size_t                 c_pos = 0;
+			d_off_out[0]                 = 0;
+			for (Index dim = 0; dim <= max_dim; ++dim) {
+				const auto& dim_corners = corners_by_dim[static_cast<size_t>(dim)];
+				for (const Index id: engine.ordered_ids_in_dim(dim)) {
+					const auto& corners = dim_corners[id];
+					if (corners.empty()) {
+						continue;
+					}
+					s_off_out[s_idx] = static_cast<int64_t>(v_pos);
+					c_off_out[s_idx] = static_cast<int64_t>(c_pos);
+					for (const Index v: engine.verts_of(dim, id)) {
+						verts_out[v_pos++] = static_cast<uint32_t>(v);
+					}
+					for (const GridTuple& corner: corners) {
+						const size_t base = c_pos * num_params;
+						for (size_t p = 0; p < num_params; ++p) {
+							c_out[base + p] = static_cast<int32_t>(corner[p]);
+						}
+						++c_pos;
+					}
+					++s_idx;
+				}
+				d_off_out[static_cast<size_t>(dim) + 1] = static_cast<int64_t>(s_idx);
+			}
+			s_off_out[total_simplices] = static_cast<int64_t>(v_pos);
+			c_off_out[total_simplices] = static_cast<int64_t>(c_pos);
+		}
+		corners_arr = std::move(corners_i32);
+	} else {
+		py::array_t<double>     corners_f64(corners_shape);
+		const std::span<double> c_out{corners_f64.mutable_data(), total_corners * num_params};
+		{
+			py::gil_scoped_release release;
+			size_t                 s_idx = 0;
+			size_t                 v_pos = 0;
+			size_t                 c_pos = 0;
+			d_off_out[0]                 = 0;
+			for (Index dim = 0; dim <= max_dim; ++dim) {
+				const auto& dim_corners = corners_by_dim[static_cast<size_t>(dim)];
+				for (const Index id: engine.ordered_ids_in_dim(dim)) {
+					const auto& corners = dim_corners[id];
+					if (corners.empty()) {
+						continue;
+					}
+					s_off_out[s_idx] = static_cast<int64_t>(v_pos);
+					c_off_out[s_idx] = static_cast<int64_t>(c_pos);
+					for (const Index v: engine.verts_of(dim, id)) {
+						verts_out[v_pos++] = static_cast<uint32_t>(v);
+					}
+					for (const GridTuple& corner: corners) {
+						const size_t base = c_pos * num_params;
+						for (size_t p = 0; p < num_params; ++p) {
+							c_out[base + p] = axes[p][corner[p]];
+						}
+						++c_pos;
+					}
+					++s_idx;
+				}
+				d_off_out[static_cast<size_t>(dim) + 1] = static_cast<int64_t>(s_idx);
+			}
+			s_off_out[total_simplices] = static_cast<int64_t>(v_pos);
+			c_off_out[total_simplices] = static_cast<int64_t>(c_pos);
+		}
+		corners_arr = std::move(corners_f64);
+	}
+
+	return py::make_tuple(
+		std::move(vertices),
+		std::move(simplex_offsets),
+		std::move(corners_arr),
+		std::move(corner_offsets),
+		std::move(dim_offsets)
+	);
+}
+
+// Execute `engine.to_multicritical_grid_indices(axes, max_num_threads)` and
+// pack the resulting filtered chain complex directly into the five CSR NumPy
+// arrays consumed by `multipers.slicer._from_packed`:
+//   (boundary_indptr, boundary_flat, generator_dimensions, grade_indptr, grades_flat)
+// Generators are ordered by ascending dimension (and lexicographically within
+// each dimension), ensuring every boundary column references strictly earlier
+// generator IDs sorted in ascending order.
+[[nodiscard]]
+auto engine_to_multipers_packed_py(
+	const ChromaticMultifiltrationBase& engine,
+	const std::vector<Eigen::VectorXd>& axes,
+	const std::optional<int>            max_num_threads
+) -> py::tuple {
+	constexpr size_t                                 FACET_STACK_CAP = 64;
+	std::vector<std::vector<std::vector<GridTuple>>> corners_by_dim;
+	const Index                                      max_dim    = engine.dimension();
+	const size_t                                     num_params = engine.num_parameters();
+	const auto&                                      complex    = engine.base_complex();
+
+	std::vector<std::vector<int32_t>> gen_id_by_dim(static_cast<size_t>(max_dim) + 1);
+	size_t                            num_generators = 0;
+	size_t                            total_boundary = 0;
+	size_t                            total_corners  = 0;
+
+	{
+		py::gil_scoped_release release;
+		corners_by_dim = engine.to_multicritical_grid_indices(axes, max_num_threads);
+
+		for (Index dim = 0; dim <= max_dim; ++dim) {
+			const auto dim_sz      = static_cast<size_t>(dim);
+			auto&      dim_corners = corners_by_dim[dim_sz];
+			auto&      gen_ids     = gen_id_by_dim[dim_sz];
+			gen_ids.assign(dim_corners.size(), -1);
+
+			for (const Index id: engine.ordered_ids_in_dim(dim)) {
+				auto& corners = dim_corners[id];
+				if (corners.empty()) {
+					continue;
+				}
+				if (dim >= 1) {
+					bool        all_facets_present = true;
+					bool        needs_repair       = false;
+					const auto& prev_gen_ids       = gen_id_by_dim[dim_sz - 1];
+					const auto& prev_corners       = corners_by_dim[dim_sz - 1];
+					complex.for_each_facet(dim, id, [&](const Index facet_id) -> void {
+						if (prev_gen_ids[facet_id] < 0) {
+							all_facets_present = false;
+							return;
+						}
+						if (!needs_repair) {
+							const auto& facet_cs = prev_corners[facet_id];
+							for (const GridTuple& c: corners) {
+								if (!chalc::multiparameter::dominated_by_frontier(c, facet_cs)) {
+									needs_repair = true;
+									break;
+								}
+							}
+						}
+					});
+					if (!all_facets_present) {
+						continue;
+					}
+					if (needs_repair) {
+						std::vector<const std::vector<GridTuple>*> sets;
+						sets.reserve(dim_sz + 2);
+						sets.push_back(&corners);
+						complex.for_each_facet(dim, id, [&](const Index facet_id) -> void {
+							sets.push_back(&prev_corners[facet_id]);
+						});
+						auto repaired = (num_params == 2)
+						                    ? chalc::multiparameter::intersect_staircases_2d(
+												  sets,
+												  static_cast<int>(axes[0].size()),
+												  static_cast<int>(axes[1].size())
+											  )
+						                    : chalc::multiparameter::intersect_upper_sets_nd(sets);
+						corners       = std::move(repaired);
+						if (corners.empty()) {
+							continue;
+						}
+					}
+					total_boundary += dim_sz + 1;
+				}
+				if (num_generators >= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+					throw std::overflow_error(
+						"Number of born simplices exceeds int32 limit for multipers Slicer."
+					);
+				}
+				gen_ids[id]    = static_cast<int32_t>(num_generators++);
+				total_corners += corners.size();
+			}
+		}
+	}
+
+	py::array_t<int64_t> boundary_indptr(static_cast<py::ssize_t>(num_generators + 1));
+	py::array_t<int32_t> boundary_flat(static_cast<py::ssize_t>(total_boundary));
+	py::array_t<int32_t> generator_dimensions(static_cast<py::ssize_t>(num_generators));
+	py::array_t<int64_t> grade_indptr(static_cast<py::ssize_t>(num_generators + 1));
+	py::array_t<double>  grades_flat(
+		std::array<py::ssize_t, 2>{
+			static_cast<py::ssize_t>(total_corners),
+			static_cast<py::ssize_t>(num_params),
+		}
+	);
+
+	const std::span<int64_t> b_ptr_out{boundary_indptr.mutable_data(), num_generators + 1};
+	const std::span<int32_t> b_flat_out{boundary_flat.mutable_data(), total_boundary};
+	const std::span<int32_t> dims_out{generator_dimensions.mutable_data(), num_generators};
+	const std::span<int64_t> g_ptr_out{grade_indptr.mutable_data(), num_generators + 1};
+	const std::span<double>  g_flat_out{grades_flat.mutable_data(), total_corners * num_params};
+
+	{
+		py::gil_scoped_release               release;
+		size_t                               gen_idx = 0;
+		size_t                               b_pos   = 0;
+		size_t                               c_pos   = 0;
+		std::array<int32_t, FACET_STACK_CAP> facet_stack{};
+		std::vector<int32_t>                 facet_heap;
+
+		for (Index dim = 0; dim <= max_dim; ++dim) {
+			const auto  dim_sz      = static_cast<size_t>(dim);
+			const auto& dim_corners = corners_by_dim[dim_sz];
+			const auto& gen_ids     = gen_id_by_dim[dim_sz];
+
+			for (const Index id: engine.ordered_ids_in_dim(dim)) {
+				if (gen_ids[id] < 0) {
+					continue;
+				}
+				dims_out[gen_idx]  = static_cast<int32_t>(dim);
+				b_ptr_out[gen_idx] = static_cast<int64_t>(b_pos);
+				g_ptr_out[gen_idx] = static_cast<int64_t>(c_pos);
+
+				if (dim >= 1) {
+					const auto&  prev_gen_ids = gen_id_by_dim[dim_sz - 1];
+					const size_t num_facets   = dim_sz + 1;
+					if (num_facets <= FACET_STACK_CAP) {
+						size_t k = 0;
+						complex.for_each_facet(dim, id, [&](const Index facet_id) -> void {
+							facet_stack[k++] = prev_gen_ids[facet_id];
+						});
+						const std::span<int32_t> col{facet_stack.data(), num_facets};
+						std::ranges::sort(col);
+						for (const int32_t fid: col) {
+							b_flat_out[b_pos++] = fid;
+						}
+					} else {
+						facet_heap.clear();
+						facet_heap.reserve(num_facets);
+						complex.for_each_facet(dim, id, [&](const Index facet_id) -> void {
+							facet_heap.push_back(prev_gen_ids[facet_id]);
+						});
+						std::ranges::sort(facet_heap);
+						for (const int32_t fid: facet_heap) {
+							b_flat_out[b_pos++] = fid;
+						}
+					}
+				}
+
+				for (const GridTuple& corner: dim_corners[id]) {
+					const size_t base = c_pos * num_params;
+					for (size_t p = 0; p < num_params; ++p) {
+						g_flat_out[base + p] = axes[p][corner[p]];
+					}
+					++c_pos;
+				}
+				++gen_idx;
+			}
+		}
+		b_ptr_out[num_generators] = static_cast<int64_t>(b_pos);
+		g_ptr_out[num_generators] = static_cast<int64_t>(c_pos);
+	}
+
+	return py::make_tuple(
+		std::move(boundary_indptr),
+		std::move(boundary_flat),
+		std::move(generator_dimensions),
+		std::move(grade_indptr),
+		std::move(grades_flat)
+	);
 }
 
 // Export all simplices of `engine.base_complex()` grouped by dimension as a
@@ -636,6 +905,13 @@ PYBIND11_MODULE(_core, m, pybind11::mod_gil_not_used()) {  // NOLINT
 			py::arg("axes"),
 			py::kw_only(),
 			py::arg("as_indices")      = false,
+			py::arg("max_num_threads") = std::nullopt
+		)
+		.def(
+			"to_multipers_packed",
+			&engine_to_multipers_packed_py,
+			py::arg("axes"),
+			py::kw_only(),
 			py::arg("max_num_threads") = std::nullopt
 		)
 		.def(

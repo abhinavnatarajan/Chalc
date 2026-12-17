@@ -8,6 +8,7 @@ Defines :class:`MultiparameterChromaticFiltration`, the common Python wrapper sh
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 	from chalc.filtration import Filtration
 
 __all__ = [
+	"MulticriticalGrid",
 	"MultiparameterChromaticFiltration",
 	"PointArray",
 	"SimplexTuple",
@@ -88,6 +90,131 @@ def _validate_points_and_colours(
 		dtype=np.uint8,
 	)
 	return points_f64, unique_colours, canonical_colours
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class MulticriticalGrid:
+	"""Compressed Sparse Row (CSR) representation of a grid-discretized multifiltration.
+
+	Born simplices are ordered canonically by ascending dimension and lexicographically by
+	sorted vertex tuple within each dimension. All vertex sequences and Pareto-minimal
+	critical birth corners are stored in flat contiguous NumPy arrays to avoid per-simplex
+	and per-corner Python object overhead.
+
+	Attributes:
+		vertices: 1D ``uint32`` array of length ``V`` concatenating the sorted vertex
+			indices of all ``M`` born simplices.
+		simplex_offsets: 1D ``int64`` CSR offset array of length ``M + 1`` such that
+			simplex ``i`` has vertices ``vertices[simplex_offsets[i]:simplex_offsets[i + 1]]``.
+		corners: 2D array of shape ``(K, s)`` (``float64`` coordinates, or ``int32`` grid
+			indices when ``as_indices=True``) concatenating all Pareto-minimal critical
+			birth grades across the ``M`` born simplices.
+		corner_offsets: 1D ``int64`` CSR offset array of length ``M + 1`` such that
+			simplex ``i`` has critical corners
+			``corners[corner_offsets[i]:corner_offsets[i + 1]]``.
+		dim_offsets: 1D ``int64`` array of length ``max_dim + 2`` such that born
+			``d``-simplices occupy simplex indices ``[dim_offsets[d], dim_offsets[d + 1])``.
+	"""
+
+	vertices: np.ndarray[tuple[int], np.dtype[np.uint32]]
+	simplex_offsets: np.ndarray[tuple[int], np.dtype[np.int64]]
+	corners: np.ndarray[tuple[int, int], np.dtype[np.float64] | np.dtype[np.int32]]
+	corner_offsets: np.ndarray[tuple[int], np.dtype[np.int64]]
+	dim_offsets: np.ndarray[tuple[int], np.dtype[np.int64]]
+
+	__hash__ = None  # type: ignore[assignment]
+
+	def __len__(self) -> int:
+		"""Return the total number of born simplices ``M``."""
+		return self.num_simplices
+
+	def __eq__(self, other: object) -> bool:
+		"""Compare two ``MulticriticalGrid`` instances for exact array equality."""
+		if not isinstance(other, MulticriticalGrid):
+			return NotImplemented
+		return (
+			self.corners.dtype == other.corners.dtype
+			and np.array_equal(self.vertices, other.vertices)
+			and np.array_equal(self.simplex_offsets, other.simplex_offsets)
+			and np.array_equal(self.corners, other.corners)
+			and np.array_equal(self.corner_offsets, other.corner_offsets)
+			and np.array_equal(self.dim_offsets, other.dim_offsets)
+		)
+
+	@property
+	def num_simplices(self) -> int:
+		"""Total number of born simplices ``M``."""
+		return max(0, int(self.corner_offsets.shape[0]) - 1)
+
+	@property
+	def num_corners(self) -> int:
+		"""Total number of Pareto-minimal critical birth corners ``K``."""
+		return int(self.corners.shape[0])
+
+	@property
+	def num_parameters(self) -> int:
+		"""Number of filtration parameters ``s``."""
+		return int(self.corners.shape[1])
+
+	@property
+	def max_dimension(self) -> int:
+		"""Maximum simplex dimension represented in :attr:`dim_offsets`."""
+		return int(self.dim_offsets.shape[0]) - 2
+
+	def simplex(self, index: int) -> np.ndarray[tuple[int], np.dtype[np.uint32]]:
+		"""Return a zero-copy 1D view of the sorted vertex indices for simplex ``index``."""
+		num = self.num_simplices
+		if index < 0:
+			index += num
+		if index < 0 or index >= num:
+			msg = f"Simplex index {index} out of range for {num} simplices."
+			raise IndexError(msg)
+		lo = int(self.simplex_offsets[index])
+		hi = int(self.simplex_offsets[index + 1])
+		return self.vertices[lo:hi]
+
+	def corners_of(
+		self, index: int
+	) -> np.ndarray[tuple[int, int], np.dtype[np.float64] | np.dtype[np.int32]]:
+		"""Return a zero-copy 2D ``(k_i, s)`` view of critical corners for simplex ``index``."""
+		num = self.num_simplices
+		if index < 0:
+			index += num
+		if index < 0 or index >= num:
+			msg = f"Simplex index {index} out of range for {num} simplices."
+			raise IndexError(msg)
+		lo = int(self.corner_offsets[index])
+		hi = int(self.corner_offsets[index + 1])
+		return self.corners[lo:hi]
+
+	def simplices_in_dimension(self, dim: int) -> np.ndarray[tuple[int, int], np.dtype[np.uint32]]:
+		"""Return a zero-copy 2D ``(M_d, dim + 1)`` view of all born ``dim``-simplices."""
+		if dim < 0 or dim > self.max_dimension:
+			msg = f"Dimension {dim} out of range [0, {self.max_dimension}]."
+			raise IndexError(msg)
+		s_lo = int(self.dim_offsets[dim])
+		s_hi = int(self.dim_offsets[dim + 1])
+		v_lo = int(self.simplex_offsets[s_lo])
+		v_hi = int(self.simplex_offsets[s_hi])
+		return self.vertices[v_lo:v_hi].reshape(s_hi - s_lo, dim + 1)
+
+	def to_dict(self) -> dict[SimplexTuple, list[tuple[float, ...]] | list[tuple[int, ...]]]:
+		"""Materialize the CSR grid as a Python ``dict`` mapping vertex tuples to corner lists."""
+		is_int = np.issubdtype(self.corners.dtype, np.integer)
+		result: dict[SimplexTuple, Any] = {}
+		verts_list = self.vertices.tolist()
+		s_offs = self.simplex_offsets.tolist()
+		c_offs = self.corner_offsets.tolist()
+		corners_list = self.corners.tolist()
+		for i in range(self.num_simplices):
+			key = tuple(verts_list[s_offs[i] : s_offs[i + 1]])
+			c_lo = c_offs[i]
+			c_hi = c_offs[i + 1]
+			if is_int:
+				result[key] = [tuple(int(x) for x in corners_list[k]) for k in range(c_lo, c_hi)]
+			else:
+				result[key] = [tuple(float(x) for x in corners_list[k]) for k in range(c_lo, c_hi)]
+		return result
 
 
 class MultiparameterChromaticFiltration:
@@ -281,30 +408,41 @@ class MultiparameterChromaticFiltration:
 		*,
 		as_indices: bool = False,
 		max_num_threads: int | None = None,
-	) -> dict[SimplexTuple, list[tuple[float, ...]] | list[tuple[int, ...]]]:
-		"""Discretize the multifiltration onto a finite grid as Pareto-minimal critical grades.
+	) -> MulticriticalGrid:
+		"""Discretize the multifiltration onto a finite grid in CSR format.
 
 		Args:
 			grid: Sequence of :attr:`num_parameters` strictly increasing 1D coordinate
 				arrays, ordered by canonical colour index (matching :attr:`colour_values`).
-			as_indices: If ``True``, return integer grid index tuples instead of floating-point
-				coordinate tuples.
+			as_indices: If ``True``, store ``int32`` grid indices in
+				:attr:`MulticriticalGrid.corners` instead of ``float64`` coordinates.
 			max_num_threads: Maximum number of worker threads to use for this query.
 				If ``None``, inherits :attr:`max_num_threads` from construction. Pass
 				``1`` for sequential execution.
 
 		Returns:
-			Dictionary mapping each simplex (sorted vertex tuple) born somewhere on
-			``grid`` to its list of incomparable Pareto-minimal critical birth points.
+			A :class:`MulticriticalGrid` holding flat Compressed Sparse Row (CSR) NumPy
+			arrays for all born simplices and their incomparable Pareto-minimal critical
+			birth grades. Call :meth:`MulticriticalGrid.to_dict` if a Python dictionary
+			mapping vertex tuples to corner lists is needed.
 
 		Raises:
 			ValueError: If ``grid`` has wrong length, any axis is empty or not strictly
 				increasing, or ``max_num_threads <= 0``.
 		"""
-		return self._engine.to_multicritical_grid(
-			self._validate_grid(grid),
-			as_indices=as_indices,
-			max_num_threads=max_num_threads,
+		vertices, simplex_offsets, corners, corner_offsets, dim_offsets = (
+			self._engine.to_multicritical_grid(
+				self._validate_grid(grid),
+				as_indices=as_indices,
+				max_num_threads=max_num_threads,
+			)
+		)
+		return MulticriticalGrid(
+			vertices=vertices,
+			simplex_offsets=simplex_offsets,
+			corners=corners,
+			corner_offsets=corner_offsets,
+			dim_offsets=dim_offsets,
 		)
 
 	def to_multipers(
@@ -314,7 +452,11 @@ class MultiparameterChromaticFiltration:
 		squeeze: bool = False,
 		max_num_threads: int | None = None,
 	) -> Any:
-		"""Export the grid-discretized multifiltration to a ``multipers.SimplexTreeMulti``.
+		"""Stream the grid-discretized multifiltration directly into a ``multipers.Slicer``.
+
+		Bypasses ``SimplexTreeMulti`` and Python dict materialization completely by
+		packing boundary columns and Pareto-minimal critical grades in CSR format in C++
+		and constructing a ``kcritical=True`` ``multipers.Slicer`` directly.
 
 		Requires the optional ``multipers`` package (prebuilt wheels are available on
 		Python <= 3.13).
@@ -323,14 +465,15 @@ class MultiparameterChromaticFiltration:
 			grid: Sequence of :attr:`num_parameters` strictly increasing 1D coordinate
 				arrays.
 			squeeze: If ``True``, squeeze filtration values to integer grid coordinates
-				via ``SimplexTreeMulti.grid_squeeze``.
+				via ``slicer.grid_squeeze(axes)``.
 			max_num_threads: Maximum number of worker threads to use during grid
 				discretization. If ``None``, inherits :attr:`max_num_threads` from
 				construction.
 
 		Returns:
-			A ``kcritical=True`` ``multipers.SimplexTreeMulti`` instance ready for
-			``mp.Slicer``, ``mp.signed_measure``, and ``mp.module_approximation``.
+			A ``kcritical=True`` ``multipers.Slicer`` instance ready for
+			``mp.signed_measure``, ``mp.module_approximation``, and
+			``slicer.persistence_on_line``.
 
 		Raises:
 			ImportError: If ``multipers`` is not installed.
@@ -338,6 +481,7 @@ class MultiparameterChromaticFiltration:
 		"""
 		try:
 			import multipers as mp  # noqa: PLC0415  # pyrefly: ignore [missing-import]
+			import multipers.slicer as mp_slicer  # noqa: PLC0415  # pyrefly: ignore [missing-import]
 		except ImportError as err:
 			msg = (
 				"The `multipers` package is required for `to_multipers()`. "
@@ -345,20 +489,27 @@ class MultiparameterChromaticFiltration:
 			)
 			raise ImportError(msg) from err
 
-		axes = [np.asarray(axis, dtype=np.float64) for axis in grid]
-		critical = self.to_multicritical_grid(
+		axes = self._validate_grid(grid)
+		b_indptr, b_flat, gen_dims, g_indptr, g_flat = self._engine.to_multipers_packed(
 			axes,
-			as_indices=False,
 			max_num_threads=max_num_threads,
 		)
-		simplex_tree = mp.SimplexTreeMulti(num_parameters=self._num_parameters, kcritical=True)
-		for verts, births in critical.items():
-			if births:
-				simplex_tree.insert(list(verts), [list(pt) for pt in births])
-		simplex_tree.make_filtration_non_decreasing()
-		if squeeze:
-			simplex_tree = simplex_tree.grid_squeeze(axes)
-		return simplex_tree
+
+		from_packed = getattr(mp_slicer, "_from_packed", None)
+		if from_packed is not None:
+			slicer = from_packed(b_indptr, b_flat, gen_dims, g_indptr, g_flat)
+		else:
+			slicer_cls = mp.Slicer(return_type_only=True, kcritical=True, dtype=np.float64)
+			num_gen = int(gen_dims.shape[0])
+			gen_maps = [
+				b_flat[int(b_indptr[i]) : int(b_indptr[i + 1])].tolist() for i in range(num_gen)
+			]
+			filts = [g_flat[int(g_indptr[i]) : int(g_indptr[i + 1])] for i in range(num_gen)]
+			slicer = slicer_cls(gen_maps, gen_dims, filts)
+
+		if squeeze and gen_dims.shape[0] > 0:
+			slicer = slicer.grid_squeeze(axes)
+		return slicer
 
 	def to_rivet_bifiltration(
 		self,
@@ -386,17 +537,25 @@ class MultiparameterChromaticFiltration:
 		if self._num_parameters != 2:  # ruff: ignore[PLR2004]
 			msg = "RIVET bifiltration export requires exactly 2 parameters (colours)."
 			raise ValueError(msg)
-		critical = self.to_multicritical_grid(
+		csr = self.to_multicritical_grid(
 			grid,
 			as_indices=False,
 			max_num_threads=max_num_threads,
 		)
 		lines = ["bifiltration", axis_labels[0], axis_labels[1]]
-		for verts, births in critical.items():
-			if not births:
+		verts_list = csr.vertices.tolist()
+		s_offs = csr.simplex_offsets.tolist()
+		c_offs = csr.corner_offsets.tolist()
+		corners_list = csr.corners.tolist()
+		for i in range(csr.num_simplices):
+			c_lo = c_offs[i]
+			c_hi = c_offs[i + 1]
+			if c_lo == c_hi:
 				continue
-			verts_str = " ".join(str(v) for v in verts)
-			grades_str = " ".join(f"{pt[0]:.12g} {pt[1]:.12g}" for pt in births)
+			verts_str = " ".join(str(v) for v in verts_list[s_offs[i] : s_offs[i + 1]])
+			grades_str = " ".join(
+				f"{corners_list[k][0]:.12g} {corners_list[k][1]:.12g}" for k in range(c_lo, c_hi)
+			)
 			lines.append(f"{verts_str} ; {grades_str}")
 		return "\n".join(lines) + "\n"
 

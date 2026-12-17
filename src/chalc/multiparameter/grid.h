@@ -102,6 +102,8 @@ class GridTuple {
 		return true;
 	}
 
+	// Lexicographic comparison of grid tuples.
+	// This does NOT agree with the product ordering on parameter values.
 	[[nodiscard]]
 	constexpr auto operator<=>(const GridTuple& other) const noexcept -> std::strong_ordering {
 		const uint8_t common_len = std::min(size_, other.size_);

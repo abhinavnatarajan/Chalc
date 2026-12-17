@@ -110,7 +110,15 @@ class ChromaticMultifiltrationBase:
 		*,
 		as_indices: bool = False,
 		max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
-	) -> dict: ...
+	) -> tuple: ...
+	def to_multipers_packed(
+		self,
+		axes: collections.abc.Sequence[
+			typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, 1]"]
+		],
+		*,
+		max_num_threads: typing.SupportsInt | typing.SupportsIndex | None = None,
+	) -> tuple: ...
 	@property
 	def base_complex(self) -> chalc.filtration.Filtration: ...
 	@property

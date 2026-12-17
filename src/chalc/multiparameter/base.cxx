@@ -654,7 +654,7 @@ auto ChromaticMultifiltrationBase::ray_birth_interior(
 	if (!expand_upper_bound && lo_param > upper_ray_param * (1.0 + GEOM_TOL)) {
 		return std::nullopt;
 	}
-	Eigen::VectorXd scaled_radii = lo_param * ray_dir;
+	RadiiVec scaled_radii = lo_param * ray_dir;
 	if (is_born_unchecked(dim, id, verts, scaled_radii)) {
 		return lo_param;
 	}
@@ -864,6 +864,9 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 	//   - Every point in [t*, +inf)^2 is guaranteed born: once i >= i_above_start
 	//     and j >= j_above_start, we can shrink upper search brackets without
 	//     extra predicate calls.
+	// We partition each axis into a `below` and `above` region based on the diagonal
+	// birth time, plus a tolerance band:
+	// [-inf, below_end), [below_end, above_start], [above_start, inf)
 	const auto diagonal_birth = diagonal_birth_time(dim, id);
 	const int  i_below_end =
 		diagonal_birth.has_value()
@@ -888,19 +891,20 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 		return {};
 	}
 
-	Eigen::VectorXd radii_buf  = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(num_parameters_));
-	auto            is_born_at = [&](const int row_i, const int col_j) -> bool {
+	RadiiVec radii_buf  = RadiiVec::Zero(static_cast<Eigen::Index>(num_parameters_));
+	auto     is_born_at = [&](const int row_i, const int col_j) -> bool {
 		radii_buf[col_0] = axis_0[row_i];
 		radii_buf[col_1] = axis_1[col_j];
 		return is_born_unchecked(dim, id, verts, radii_buf);
 	};
 
+	// If the top right corner is infeasible, return empty immediately.
 	const bool top_right_guaranteed = (i_above_start < num_axis_0 && j_above_start < num_axis_1);
 	if (!top_right_guaranteed && !is_born_at(num_axis_0 - 1, num_axis_1 - 1)) {
 		return {};
 	}
 
-	// Find the first row `first_i` where the simplex is born along the top edge
+	// Find the first row `first_i` where the simplex is born along the right edge
 	// j = num_axis_1 - 1.
 	const int  init_lo_i = (num_axis_1 - 1 < j_below_end) ? i_below_end : 0;
 	const int  init_hi_i = (num_axis_1 - 1 >= j_above_start && i_above_start < num_axis_0)
@@ -918,10 +922,10 @@ auto ChromaticMultifiltrationBase::grid_corners_pair_generic(
 		return {};
 	}
 
-	// Walk the monotone staircase from top-left toward bottom-right:
+	// Walk the monotone staircase from bottom-right toward top-left:
 	//   1. At current `row_i`, gallop leftward from `col_j` to find the minimal
 	//      born column, emitting Pareto corner (row_i, col_j).
-	//   2. Step down to `col_j - 1` and gallop rightward from `row_i + 1` to
+	//   2. Step up and left to `(row_i + 1, col_j - 1)` and gallop up
 	//      locate the next row where the staircase drops again.
 	int                    row_i = *first_i;
 	int                    col_j = num_axis_1 - 1;
@@ -1014,7 +1018,7 @@ auto ChromaticMultifiltrationBase::drop_axis_min_index(
 	const Eigen::Ref<const Eigen::VectorXd>&   drop_axis,
 	const std::span<const Colour>              other_cols,
 	const std::array<double, MAX_NUM_COLOURS>& other_radii,
-	Eigen::VectorXd&                           radii_buf,
+	RadiiVec&                                  radii_buf,
 	const int                                  min_grid_idx,
 	const int                                  max_grid_idx
 ) const -> std::optional<int> {
@@ -1101,7 +1105,7 @@ auto ChromaticMultifiltrationBase::grid_corners_drop_axis(
 	        ? lower_bound_index(drop_axis, (*diagonal_birth) * (1.0 + DIAG_PRUNE_TOL))
 	        : num_drop;
 
-	Eigen::VectorXd                     radii_buf = Eigen::VectorXd::Zero(num_parameters_);
+	RadiiVec                            radii_buf = RadiiVec::Zero(num_parameters_);
 	std::array<double, MAX_NUM_COLOURS> other_radii{};
 	std::vector<GridTuple>              candidates;
 	// Tracks outer tuples that already achieved drop_idx == 0; any later tuple
@@ -1220,7 +1224,7 @@ auto ChromaticMultifiltrationBase::minimal_grid_indices_nd(
 	}
 	const std::span<const int> axis_lens = std::span<const int>{axis_lens_buf}.first(num_present);
 
-	Eigen::VectorXd        radii_buf = Eigen::VectorXd::Zero(num_parameters_);
+	RadiiVec               radii_buf = RadiiVec::Zero(num_parameters_);
 	std::vector<GridTuple> born_indices;
 	GridTuple              sub_idx{num_present};
 
@@ -1249,8 +1253,8 @@ auto ChromaticMultifiltrationBase::grid_corners_mono(
 
 	std::optional<int> birth_idx;
 	if (!mono_threshold.has_value()) {
-		Eigen::VectorXd radii_buf = Eigen::VectorXd::Zero(num_parameters_);
-		birth_idx                 = first_true_left(
+		RadiiVec radii_buf = RadiiVec::Zero(num_parameters_);
+		birth_idx          = first_true_left(
 			[&](const int idx) -> bool {
 				radii_buf[col] = axis[idx];
 				return is_born_unchecked(dim, id, verts, radii_buf);
@@ -1259,6 +1263,7 @@ auto ChromaticMultifiltrationBase::grid_corners_mono(
 			static_cast<int>(axis.size()) - 1
 		);
 	} else {
+		// Snap the value returned by get_mono_radius to nearest point in the axis
 		const int snapped = lower_bound_index(axis, (*mono_threshold) * (1.0 - GEOM_TOL));
 		if (snapped < axis.size()) {
 			birth_idx = snapped;
@@ -1283,7 +1288,8 @@ auto ChromaticMultifiltrationBase::grid_corners_simplex(
 	const auto                          present = present_colours(dim, id, present_buf);
 
 	// Downward-box pruning: if every present grid axis ends strictly below
-	// t*(sigma), the entire grid lies inside (-inf, t*)^s and sigma is never born.
+	// t*(sigma), where t*(sigma) is the birth along the diagonal, then the
+	// entire grid lies inside (-inf, t*)^s and sigma is never born.
 	if (const auto diagonal_birth = diagonal_birth_time(dim, id); diagonal_birth.has_value()) {
 		double max_grid_radius = -std::numeric_limits<double>::infinity();
 		for (const Colour col: present) {

@@ -45,17 +45,19 @@ Because polychromatic simplices have continuously multi-critical birth locii in
    of the filtration along a given ray :math:`t \mapsto t\mathbf{q}`.
 2. **Grid discretization for multiparameter persistence:**
    :meth:`~MultiparameterChromaticFiltration.to_multicritical_grid` extracts the exact
-   Pareto-minimal critical birth corners of each simplex on a finite coordinate grid, while
+   Pareto-minimal critical birth corners of each simplex on a finite coordinate grid as a
+   compact CSR :class:`MulticriticalGrid`, while
    :meth:`MultiparameterChromaticFiltration.to_multipers` and
    :meth:`MultiparameterChromaticFiltration.to_rivet_bifiltration` export the filtration
    into a format suitable for use in the `multipers <https://davidlapous.github.io/multipers/>`_
-   (``kcritical=True`` ``SimplexTreeMulti``)
+   (``kcritical=True`` ``Slicer``)
    and `RIVET <https://rivet.readthedocs.io/en/latest/about.html>`_ packages respectively.
 """
 
 from . import _core
 from .alpha import MultiparameterChromaticAlpha
 from .base import (
+	MulticriticalGrid,
 	MultiparameterChromaticFiltration,
 	PointArray,
 	SimplexTuple,
@@ -66,6 +68,7 @@ from .delaunay_cech import MultiparameterChromaticDelCech
 from .delaunay_rips import MultiparameterChromaticDelRips
 
 __all__ = [
+	"MulticriticalGrid",
 	"MultiparameterChromaticAlpha",
 	"MultiparameterChromaticDelCech",
 	"MultiparameterChromaticDelRips",
